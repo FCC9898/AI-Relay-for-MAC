@@ -53,9 +53,15 @@ struct Job: Codable {
     }
     var reason:String?
     var forkNext:Bool?
+    mutating func waitForDatabase(_ detail:String) {
+        status = "等待資料庫恢復"
+        until[current] = Date().addingTimeInterval(30)
+        reason = detail + (desktopSent == nil ? "。30 秒後重新核對原串。" : "。30 秒後再查收件狀態，不會重送。")
+        record(status + " · " + detail)
+    }
     var writerConflict:Bool {last.lowercased().contains("already has an active writer")}
     var title:String {origin?.title ?? (goal.isEmpty ? "新任務" : String(goal.prefix(48)))}
-    var active: Bool { ["等待桌面連線","原串送出中","已排入原串","桌面執行中","等待原串解鎖","等待專案","預約監看","等待排程","查詢額度","執行中","等待額度","準備接力"].contains(status) }
+    var active: Bool { ["等待資料庫恢復","等待桌面連線","原串送出中","已排入原串","桌面執行中","等待原串解鎖","等待專案","預約監看","等待排程","查詢額度","執行中","等待額度","準備接力"].contains(status) }
     var note: String { ".ai-relay-\(id).md" }
     var prompt: String {
         if desktopMode == true {return desktopPrompt}

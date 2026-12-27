@@ -32,6 +32,12 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 if job.status == "執行中" {
                     job.status = "需要確認";job.reason = "前次執行意外中斷，請確認舊程序已停止再繼續。"
                     job.record(job.reason!)
+                } else if job.status == "需要確認", job.reason == "unable to open database file",
+                          job.desktopMode == true, job.current == 0, job.rounds == 0,
+                          job.desktopSent == nil, job.origin?.quota == true, job.codexID == job.origin?.id,
+                          job.plan == .automatic {
+                    // v1.8 stopped during preflight, before the first delivery.
+                    job.waitForDatabase("上次讀取 Codex 資料庫失敗")
                 } else if legacy && job.status == "需要確認" && job.writerConflict && job.current == 0 && job.codexID != nil {
                     job.waitForWriter(Date(),initial:true)
                 }
@@ -102,7 +108,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     var allowSleep:Bool {board?.allowSleep == true}
     init(_ board:Board,_ job:Job){self.board = board;self.j = job}
     func updateActivity(){
-        let awake = j.active && !(allowSleep && ["等待額度","等待排程","等待原串解鎖","等待專案"].contains(j.status))
+        let awake = j.active && !(allowSleep && ["等待資料庫恢復","等待額度","等待排程","等待原串解鎖","等待專案"].contains(j.status))
         if awake && activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"AI Relay 自動接力")
         } else if !awake, let a = activity {
@@ -152,12 +158,18 @@ let queueFile = storage.appendingPathComponent("jobs.json")
         j.status = "已暫停"; j.record("手動暫停"); save()
         if let p = runner?.process, p.isRunning { stopping = true; p.terminate() }
     }
+    private func retryDatabase(_ error:DatabaseUnavailable) {
+        j.waitForDatabase(error.message)
+        save()
+    }
     // Only the reserved turn can trigger a handoff. A new instruction, normal
     // finish, cancellation or unrelated error must not start another agent.
     func watch(_ history:DesktopHistory = DesktopHistory()){
         guard let source = j.origin, j.watching == true, j.active else {return}
         do {
             let live = try history.current(source)
+            let recovering = j.status == "等待資料庫恢復"
+            if recovering {j.reason = nil; j.status = "預約監看"}
             guard let key = source.turnKey, live.turnKey == key, live.path == source.path else {
                 j.watching = false; j.status = "預約失效"
                 j.record("原對話已有新指令或更換專案，未接管。請重新預約。");save();return
@@ -165,7 +177,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             if live.busy {
                 j.watchErrors = nil
                 j.until[j.current] = Date().addingTimeInterval(30)
-                arm();return
+                if recovering {save()} else {arm()}
+                return
             }
             guard try history.quotaStopped(live) else {
                 j.watching = false; j.status = "預約結束"
@@ -176,7 +189,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             j.record("原對話因額度受限而停止，開始確認恢復時間。")
             j.schedule(Date())
             save()
-        } catch {
+        } catch let e as DatabaseUnavailable {retryDatabase(e);return}
+        catch {
             let count = (j.watchErrors ?? 0)+1
             j.watchErrors = count
             if count >= 5 {j.status = "需要確認";j.reason = error.localizedDescription}
@@ -210,7 +224,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             } else if receipt == "accepted" {
                 j.status = "已排入原串";j.reason = "Antigravity 已受理，等待原串更新。"
             }
-        } catch {
+        } catch let e as DatabaseUnavailable {retryDatabase(e);return}
+        catch {
             j.reason = "等待 Antigravity 同步："+error.localizedDescription
             if age > 120 {j.status = "需要確認"}
         }
@@ -250,7 +265,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             } else {
                 j.status = "已排入原串";j.reason = "正在核對原串是否收到續工指令。"
             }
-        } catch {
+        } catch let e as DatabaseUnavailable {retryDatabase(e);return}
+        catch {
             j.reason = "無法讀取桌面回合，將重新檢查，不會重送。"+error.localizedDescription
         }
         if j.desktopSent != nil {j.until[0] = now.addingTimeInterval(now.timeIntervalSince(sent)<60 ? 5 : 30)}
@@ -264,6 +280,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
         if j.plan == nil {launch();return}
         let key = UUID(), provider = j.current, model = j.model ?? ""
         probe = key
+        if j.status == "等待資料庫恢復" {j.reason = nil}
         j.status = "查詢額度"
         updateActivity()
         DispatchQueue.global(qos:.utility).async { [weak self] in
@@ -307,7 +324,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 guard latest.revision == source.revision && latest.path == source.path else {
                     throw HistoryError("原串已變更，請重新接管以免重複執行。")
                 }
-            } catch { j.status = "需要確認";j.reason = error.localizedDescription;j.record(error.localizedDescription);save();return }
+            } catch let e as DatabaseUnavailable {retryDatabase(e);return}
+            catch { j.status = "需要確認";j.reason = error.localizedDescription;j.record(error.localizedDescription);save();return }
         }
         let i = j.current
         guard fm.isExecutableFile(atPath:binaries[i]),fm.isWritableFile(atPath:j.folder) else {
@@ -331,7 +349,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 j.desktopSent = Date()
                 j.until[i] = Date().addingTimeInterval(3)
                 j.status = "原串送出中";j.record("送出桌面原串續工指令");j.last = ""
-            } catch {j.status = "需要確認";j.reason = error.localizedDescription;save();return}
+            } catch let e as DatabaseUnavailable {retryDatabase(e);return}
+            catch {j.status = "需要確認";j.reason = error.localizedDescription;save();return}
         } else {j.status = "執行中"; j.record(names[i]+" 開始工作")}
         j.rounds += 1
         guard save() else {return}
@@ -477,7 +496,7 @@ struct JobDetail:View {
                 if job.status == "預約監看" {Text("每 30 秒檢查原對話。只有因額度耗盡而停止才會接管。").foregroundStyle(.orange)}
                 if let model = job.model ?? job.codexModel {Text("續工模型 · "+model).font(.caption).foregroundStyle(.secondary)}
                 if let summary = job.usageSummary,job.active {Text(summary).font(.caption).foregroundStyle(.secondary)}
-                if ["等待額度","等待排程","等待原串解鎖","等待專案"].contains(job.status) {
+                if ["等待資料庫恢復","等待額度","等待排程","等待原串解鎖","等待專案"].contains(job.status) {
                     Text("下次執行或查詢 "+job.until[job.current].formatted()).foregroundStyle(.orange)
                 }
                 Divider()

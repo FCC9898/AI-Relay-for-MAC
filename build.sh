@@ -11,8 +11,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>AIRelay</string>
 <key>CFBundleName</key><string>AI Relay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.8</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>1.8.1</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>CFBundleIconFile</key><string>Relay</string>
 </dict></plist>
 PLIST

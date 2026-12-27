@@ -7,9 +7,23 @@ struct HistoryError: LocalizedError {
     var errorDescription:String? {message}
 }
 
+struct DatabaseUnavailable: LocalizedError {
+    let message:String
+    var errorDescription:String? {message}
+}
+
 // Never attach or migrate the apps' stores. SQLite includes committed WAL rows.
 private final class Reader {
     private var db: OpaquePointer?
+    private let filename:String
+    private func failure() -> Error {
+        let detail = filename + " · " + String(cString:sqlite3_errmsg(db))
+        switch sqlite3_errcode(db) & 255 {
+        case SQLITE_BUSY, SQLITE_LOCKED, SQLITE_CANTOPEN, SQLITE_IOERR, SQLITE_READONLY, SQLITE_PROTOCOL:
+            return DatabaseUnavailable(message:detail)
+        default: return HistoryError(detail)
+        }
+    }
     // A closed WAL database may have no sidecars, and a read-only
     // connection cannot always create them. Never ignore an active WAL.
     private var checkSnapshot: (() throws -> Void)?
@@ -23,19 +37,21 @@ private final class Reader {
         return "\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
     }
     init(_ path:String) throws {
+        filename = URL(fileURLWithPath:path).lastPathComponent
         var location = path
         var flags = SQLITE_OPEN_READONLY
-        if (path.hasSuffix("/conversation_summaries.db") || path.contains("/antigravity/conversations/")), let stamp = Self.closedStamp(path) {
+        if let stamp = Self.closedStamp(path) {
             location = URL(fileURLWithPath:path).absoluteString + "?immutable=1"
             flags |= SQLITE_OPEN_URI
             checkSnapshot = {
                 guard Self.closedStamp(path) == stamp else {
-                    throw HistoryError("Antigravity 正在更新對話，請重新整理。")
+                    throw DatabaseUnavailable(message:"資料庫正在更新，請重新整理。")
                 }
             }
         }
         guard sqlite3_open_v2(location,&db,flags,nil) == SQLITE_OK else {
-            sqlite3_close(db); db = nil; throw HistoryError("無法讀取 "+path)
+            let error = failure()
+            sqlite3_close(db); db = nil; throw error
         }
         sqlite3_busy_timeout(db,300)
     }
@@ -44,7 +60,7 @@ private final class Reader {
         try checkSnapshot?()
         var stmt:OpaquePointer?
         defer {sqlite3_finalize(stmt)}
-        guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil) == SQLITE_OK else {throw HistoryError(String(cString:sqlite3_errmsg(db)))}
+        guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil) == SQLITE_OK else {throw failure()}
         if let id {
             sqlite3_bind_text(stmt,1,id,-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))
         }
@@ -52,7 +68,7 @@ private final class Reader {
         while true {
             let rc = sqlite3_step(stmt)
             if rc == SQLITE_DONE {try checkSnapshot?();return result}
-            guard rc == SQLITE_ROW else {throw HistoryError(String(cString:sqlite3_errmsg(db)))}
+            guard rc == SQLITE_ROW else {throw failure()}
             result.append((0..<sqlite3_column_count(stmt)).map { n in
                 guard let text = sqlite3_column_text(stmt,n) else {return ""}
                 return String(cString:text)
