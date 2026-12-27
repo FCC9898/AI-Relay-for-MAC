@@ -10,6 +10,7 @@ cat > "$work/a" <<'EOF'
 #!/bin/sh
 if [ "$1" = queue ]; then
   [ "$2" = --thread ] && [ "$3" = "$(cat "${0%/*}/thread")" ] && [ "$4" = --message ] && [ "$5" = "desktop-custom" ] || exit 10
+  [ "$PWD" != "${0%/*}" ] || exit 11
   echo 1 >> "${0%/*}/delivered"
   echo "Queued message"
   echo "Warning: could not resume" >&2

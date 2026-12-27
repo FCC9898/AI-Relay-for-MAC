@@ -268,7 +268,8 @@ final class Runner {
         try output.start(on:queue)
         try errors.start(on:queue)
         process.executableURL = URL(fileURLWithPath:executable)
-        process.currentDirectoryURL = URL(fileURLWithPath:job.folder)
+        // queue targets the existing thread by UUID. Avoid getcwd on removable volumes.
+        process.currentDirectoryURL = job.desktopMode == true ? temp : URL(fileURLWithPath:job.folder)
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         process.environment = env
@@ -312,5 +313,11 @@ final class Runner {
         }
         try process.run()
         launched = true
+        if desktop {
+            // After a timeout we still verify the original turn. Never enqueue blindly.
+            queue.asyncAfter(deadline:.now()+60) { [weak process] in
+                if let process, process.isRunning {process.terminate()}
+            }
+        }
     }
 }
