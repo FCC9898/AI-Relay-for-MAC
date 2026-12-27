@@ -1,4 +1,4 @@
-# AI Relay 1.8.2
+# AI Relay 1.8.3
 
 macOS 的 Codex 和 Antigravity 桌面對話排程工具。排程期間請保持 AI Relay 開啟。桌面原串續工也需要對應的桌面 App。[Antigravity 連接程式設定](Sidecar/README.md)
 

@@ -15,3 +15,5 @@ Antigravity 在 Automations 中管理「AI Relay · 桌面原串續工」。關�
 在 AIRelay 原始碼目錄執行 `bash Sidecar/build.sh` 及 `python3 Sidecar/install.py`。重新建置後若舊背景程式仍在執行，可在 Automations 中關閉再啟用它。安裝程式只設定 ai-relay-desktop，沒有配置預先授權的工作區或工具。
 
 [Google Sidecars 文件](https://antigravity.google/docs/sidecars/)
+
+1.8.3 起，若背景程式在啟動 agentapi 前遇到暫時性資料庫錯誤，會回報尚未傳送。主程式收到此回報後會等 30 秒，重新查詢額度並核對原串。若已啟動傳送或結果不明，只核對收件狀態。此功能需要同步更新主程式和背景程式。

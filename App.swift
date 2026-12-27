@@ -203,6 +203,15 @@ let queueFile = storage.appendingPathComponent("jobs.json")
         let now = Date(), age = Date().timeIntervalSince(sent), previous = j.status
         let remote = storage.appendingPathComponent("Antigravity")
         let receipt = j.deliveryID.flatMap{try? String(contentsOf:remote.appendingPathComponent($0),encoding:.utf8)}
+        // Only a definitive pre-send failure permits a new delivery ID.
+        if let receipt, receipt.hasPrefix("preflight-db ") {
+            j.desktopSent = nil
+            j.deliveryID = nil
+            j.rounds = max(0,j.rounds-1)
+            j.waitForDatabase(String(receipt.dropFirst("preflight-db ".count)))
+            save()
+            return
+        }
         do {
             let live = try history.current(source)
             if live.turnKey != source.turnKey,try history.agyReceived(live,message:j.desktopPrompt) {

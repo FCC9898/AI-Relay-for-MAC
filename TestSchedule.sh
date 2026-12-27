@@ -6,6 +6,8 @@ work=$(mktemp -d)
 sed 's|^let storage = .*|let storage = URL(fileURLWithPath:CommandLine.arguments[1])|; /@main struct RelayApp/,$d' App.swift > "$work/App.swift"
 sed 's/var root = home/var root = storage.path/' History.swift > "$work/History.swift"
 sed 's|^let binaries = .*|let binaries = [storage.path+"/a",storage.path+"/b"]|' Engine.swift > "$work/Engine.swift"
+sed 's/@main struct RelaySidecar/struct RelaySidecar/;s/^    static let base = .*/    static let base = storage/;s|^                task.executableURL = .*|                task.executableURL = storage.appendingPathComponent("b")|' Sidecar/Relay.swift > "$work/Relay.swift"
+grep -q 'language_server' "$work/Relay.swift" && exit 1
 cat > "$work/a" <<'EOF'
 #!/bin/sh
 if [ "$1" = queue ]; then
@@ -38,6 +40,14 @@ exit 1
 EOF
 cat > "$work/b" <<'EOF'
 #!/bin/sh
+if [ "$1" = usage ]; then
+  echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"weekly","remaining_fraction":1}]}]}}}'
+  exit
+fi
+if [ "$1" = agentapi ]; then
+  [ "$2" = send-message ] && [ "$3" = --as-user ] && [ "$4" = --model=gemini-4-carbon-high ] && [ "$6" = "$(cat "${0%/*}/thread")" ] && [ "$7" = 繼續工作 ] || exit 12
+  echo 1 >> "${0%/*}/agy-delivered"
+fi
 echo '{"status":"SUCCESS","response":"RELAY_DONE"}'
 EOF
 chmod +x "$work/a" "$work/b"
@@ -197,6 +207,39 @@ import SQLite3
     c.inspectDesktop()
     let count = try! String(contentsOf:storage.appendingPathComponent("delivered"),encoding:.utf8)
     precondition(c.j.status == "桌面回合結束" && count == "1\n")
+    let ag = ".gemini/antigravity/conversation_summaries.db"
+    let summary = storage.appendingPathComponent(ag)
+    try! fm.createDirectory(at:summary.deletingLastPathComponent(),withIntermediateDirectories:true)
+    try! fm.createDirectory(at:RelaySidecar.dir,withIntermediateDirectories:true)
+    RelaySidecar.write(String(getpid()),"ready")
+    sql(ag,"CREATE TABLE conversation_summaries(conversation_id,title,workspace_uris,last_modified_time,status,not_fully_idle,step_count,nesting_depth,last_user_input_step_index); INSERT INTO conversation_summaries VALUES ('\(id)','test','[\"\(storage.absoluteString)\"]','2026-12-26 15:06:45.738601+00:00','CASCADE_RUN_STATUS_IDLE',0,1866,0,1808)")
+    var agJob = Job(folder:storage.path,goal:"test",first:1,current:1)
+    agJob.origin = try! DesktopHistory().list(1).first!
+    agJob.desktopMode = true
+    agJob.plan = .automatic
+    agJob.instruction = "繼續工作"
+    agJob.model = "gemini-4-carbon-high"
+    c.j = agJob
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(c.j.status == "原串送出中")
+    let token = c.j.deliveryID!
+    try! fm.moveItem(at:summary,to:offline)
+    RelaySidecar.scan()
+    c.inspectDesktop()
+    precondition(c.j.status == "等待資料庫恢復" && c.j.desktopSent == nil && c.j.rounds == 0)
+    precondition((29...30).contains(c.j.until[1].timeIntervalSinceNow))
+    let delivered = storage.appendingPathComponent("agy-delivered")
+    precondition(!fm.fileExists(atPath:delivered.path))
+    try! fm.moveItem(at:offline,to:summary)
+    c.j.until[1] = Date();c.tick()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(c.j.deliveryID != token && c.j.rounds == 1)
+    RelaySidecar.scan();RelaySidecar.scan()
+    c.inspectDesktop()
+    let sends = try! String(contentsOf:delivered,encoding:.utf8)
+    precondition(sends == "1\n" && c.j.status == "已排入原串")
+    print("PASS: Antigravity sidecar preflight database retry, same UUID target, model, instruction and one delivery")
     print("PASS: custom desktop message, queue, original turn, restart, completion, no duplicate")
     print("PASS: legacy migration, writer lock and recovery, parallel projects, nested folder queue, separate settings and pause")
     print("PASS: active watch, restored reservation, completed turn, new turn, quota failure to same-thread recovery")
@@ -205,5 +248,5 @@ import SQLite3
  }
 }
 EOF
-swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift "$work/History.swift" Quota.swift "$work/Schedule.swift" -o "$work/check"
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
 "$work/check" "$work"

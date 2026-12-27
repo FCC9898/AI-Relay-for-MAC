@@ -24,7 +24,13 @@ import Darwin
             guard fd >= 0 else {continue}
             close(fd)
             do {
-                let live = try DesktopHistory().latest(t)
+                let live: DesktopThread
+                do {live = try DesktopHistory().latest(t)}
+                catch let e as DatabaseUnavailable {
+                    // This receipt guarantees agentapi has never started for this UUID.
+                    write("preflight-db "+e.message,token)
+                    continue
+                }
                 guard live.revision == t.revision, live.path == t.path else {throw HistoryError("對話已更新，取消傳送。")}
                 let task = Process()
                 task.executableURL = URL(fileURLWithPath:"/Applications/Antigravity.app/Contents/Resources/bin/language_server")
