@@ -193,6 +193,10 @@ struct DesktopHistory {
 }
 
 extension DesktopHistory {
+    func queueIDs(_ id:String) throws -> [String] {
+        let db = try Reader(root+"/.codex/queue_1.sqlite")
+        return try db.rows("SELECT id FROM queued_items WHERE thread_id=?",id).compactMap{$0.first}
+    }
     func queued(_ id:String) throws -> Int {
         let db = try Reader(root+"/.codex/queue_1.sqlite")
         let result = try db.rows("SELECT count(*) FROM queued_items WHERE thread_id=?",id)

@@ -199,6 +199,34 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             save()
         }
     }
+    var wakeRequest = DesktopWake.request
+    private func waiting(_ source:DesktopThread,_ sent:Date,_ now:Date) {
+        let previous = j.status
+        j.status = "等待喚醒"
+        if previous != j.status {
+            j.reason = source.provider == 0 ? (j.last.contains("could not resume") ? "Codex 已排隊，CLI 無法直接恢復桌面回合" : "Codex 仍在排隊，尚未開始執行") : "Antigravity 已受理，原串尚未開始執行"
+            j.record(j.reason!)
+        }
+        let next = (j.lastWake ?? sent).addingTimeInterval(30)
+        j.until[j.current] = min(next,now.addingTimeInterval(5))
+        guard now >= next else {
+            if previous != j.status {save()} else {arm()}
+            return
+        }
+        j.lastWake = now
+        j.wakeCount = (j.wakeCount ?? 0)+1
+        j.until[j.current] = now.addingTimeInterval(5)
+        j.record("第 "+String(j.wakeCount!)+" 次喚醒原串，未重送訊息")
+        guard save() else {return}
+        wakeRequest(source) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self,self.j.desktopSent == sent,self.j.lastWake == now,self.j.status == "等待喚醒" else {return}
+                self.j.reason = result
+                self.j.record(result)
+                self.save()
+            }
+        }
+    }
     func inspectAntigravity(_ history:DesktopHistory,source:DesktopThread,sent:Date) {
         let now = Date(), age = Date().timeIntervalSince(sent), previous = j.status
         let remote = storage.appendingPathComponent("Antigravity")
@@ -228,6 +256,8 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 }
             } else if let receipt,receipt.hasPrefix("error ") {
                 j.status = "需要確認";j.reason = String(receipt.dropFirst(6));j.last = receipt
+            } else if receipt == "accepted",live.turnKey == source.turnKey,live.path == source.path,!live.busy {
+                waiting(live,sent,now);return
             } else if age > 90 {
                 j.status = "需要確認";j.reason = "原串尚未確認收件。請查看 Antigravity 自動化及原串，系統不會重送。"
             } else if receipt == "accepted" {
@@ -265,14 +295,22 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                         j.status = "需要確認";j.reason = "桌面回合中斷或失敗，請查看原對話。"
                     }
                 }
-            } else if try history.queued(source.id) > 0 {
-                j.status = "已排入原串"
-                j.reason = "訊息已排入，等待桌面版接收。若持續等待，請在 ChatGPT 開啟原對話。請勿重送。"
-            } else if now.timeIntervalSince(sent) > 90 {
-                j.status = "需要確認"
-                j.reason = "找不到對應的桌面回合，請檢查原串。為避免重複送出，已停止重送。"
             } else {
-                j.status = "已排入原串";j.reason = "正在核對原串是否收到續工指令。"
+                let ids = try history.queueIDs(source.id)
+                if !ids.isEmpty {
+                    let receipt = "Queued message "+ids[0]+" for thread "+source.id
+                    guard ids.count == 1,UUID(uuidString:ids[0]) != nil,j.last.localizedCaseInsensitiveContains(receipt),
+                          live.path == source.path,live.turnKey == source.turnKey,!live.busy else {
+                        j.status = "需要確認";j.reason = "原串狀態或佇列編號不符，停止喚醒，未重送。";save();return
+                    }
+                    waiting(live,sent,now);return
+                }
+                if now.timeIntervalSince(sent) > 90 {
+                    j.status = "需要確認"
+                    j.reason = "找不到對應的桌面回合，請檢查原串。為避免重複送出，已停止重送。"
+                } else {
+                    j.status = "已排入原串";j.reason = "正在核對原串是否收到續工指令。"
+                }
             }
         } catch let e as DatabaseUnavailable {retryDatabase(e);return}
         catch {
@@ -355,6 +393,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 } else if try DesktopHistory().queued(j.origin?.id ?? "") != 0 || j.origin?.provider != 0 || j.origin?.id != j.codexID {
                     throw HistoryError("原串已有待送訊息或 ID 不符，請先檢查原對話。")
                 }
+                j.lastWake = nil;j.wakeCount = nil
                 j.desktopSent = Date()
                 j.until[i] = Date().addingTimeInterval(3)
                 j.status = "原串送出中";j.record("送出桌面原串續工指令");j.last = ""
@@ -399,7 +438,10 @@ struct JobRow:View {
             }
             Text(j.title).lineLimit(2).font(.headline)
             Text((j.current == 0 ? j.codexModel : j.model) ?? "預設模型").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            if j.active, j.until[j.current] > Date(),j.status != "預約監看" {
+            if j.status == "等待喚醒",let sent = j.desktopSent {
+                HStack {Text("已等候");Text(sent,style:.timer).monospacedDigit();Text("喚醒 "+String(j.wakeCount ?? 0)+" 次")}.font(.caption)
+                Text(j.reason ?? "").font(.caption).foregroundStyle(.orange).lineLimit(2)
+            } else if j.active, j.until[j.current] > Date(),j.status != "預約監看" {
                 Label(j.until[j.current].formatted(date:.abbreviated,time:.shortened),systemImage:"clock")
                     .font(.caption).foregroundStyle(.secondary)
             } else if let plan = j.plan {Text(plan.rawValue).font(.caption).foregroundStyle(.secondary)}
@@ -444,6 +486,7 @@ struct Desk:View {
 }
 struct JobDetail:View {
     @ObservedObject var c:Controller
+    @LocalState<String> private var permissionMessage = ""
     var job:Job {c.j}
     var locked:Bool {job.active || c.runner != nil || c.stopping}
     var body:some View {
@@ -475,7 +518,8 @@ struct JobDetail:View {
                         if a.runModal() == .alertFirstButtonReturn {c.board?.remove(c)}
                     }.disabled(locked)
                     if job.desktopSent != nil {
-                        if job.active {Text("桌面接手中").foregroundStyle(.secondary)}
+                        if job.status == "等待喚醒" {Button("暫停喚醒"){c.pause()}}
+                        else if job.active {Text("桌面接手中").foregroundStyle(.secondary)}
                         else {Button("重新檢查原串"){c.start()}}
                     } else if job.active { Button("暫停"){c.pause()}.disabled(c.stopping) }
                     else if ["桌面回合結束","預約結束","預約失效"].contains(job.status) {
@@ -487,6 +531,21 @@ struct JobDetail:View {
                 }
                 Text(job.plan.map{$0.rawValue+" · 僅使用 "+names[job.first]+" · 排程期間請保持 App 開啟"} ?? "開始後，兩個服務都可讀寫所選專案並接收任務內容。請選擇可信任的專案。").font(.callout).foregroundStyle(.secondary)
                 if job.desktopMode == true {Text(job.current == 0 ? "桌面原串續工 · 沿用原對話模型" : "桌面原串續工 · Antigravity").foregroundStyle(.teal)}
+                if job.desktopMode == true && job.current == 1 {
+                    HStack {
+                        Button("檢查喚醒權限") {
+                            if AXIsProcessTrusted() {permissionMessage = "已允許輔助使用"}
+                            else {
+                                permissionMessage = "請允許 AI Relay 使用輔助使用功能，再按一次檢查。"
+                                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
+                            }
+                        }
+                        Text(permissionMessage.isEmpty ? "Antigravity 自動選取原串需要輔助使用權限。" : permissionMessage).font(.caption)
+                    }
+                }
+                if job.status == "等待喚醒",let sent = job.desktopSent {
+                    HStack {Text("已等候");Text(sent,style:.timer).monospacedDigit().fixedSize();Text("每 30 秒嘗試開啟原串，不重送指令。暫停喚醒不會撤回訊息。")}
+                }
                 if let reason = job.reason {
                     Text(reason).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }

@@ -14,7 +14,7 @@ if [ "$1" = queue ]; then
   [ "$2" = --thread ] && [ "$3" = "$(cat "${0%/*}/thread")" ] && [ "$4" = --message ] && [ "$5" = "desktop-custom" ] || exit 10
   [ "$PWD" != "${0%/*}" ] || exit 11
   echo 1 >> "${0%/*}/delivered"
-  echo "Queued message"
+  echo "Queued message $3 for thread $3."
   echo "Warning: could not resume" >&2
   exit 0
 fi
@@ -162,7 +162,7 @@ import SQLite3
     precondition(board.items.filter{$0.j.status == "已完成"}.count == 3 && child.j.status == "已暫停")
     let saved = try! JSONDecoder().decode([Job].self,from:Data(contentsOf:queueFile))
     precondition(saved.count == 4 && saved[0].instruction == "left/child" && saved[1].codexModel == "model-right")
-    sql(".codex/queue_1.sqlite","CREATE TABLE queued_items(thread_id)")
+    sql(".codex/queue_1.sqlite","CREATE TABLE queued_items(thread_id,id)")
     sql(turns,"CREATE TABLE thread_items(thread_id,item_type,item_json,rollout_ordinal)")
     var original = c.j
     original.desktopMode = true
@@ -192,9 +192,32 @@ import SQLite3
     c.j.until[0] = Date();c.tick()
     precondition(c.j.status == "已排入原串")
     print("PASS: 30-second database retry before and after delivery")
-    sql(".codex/queue_1.sqlite","INSERT INTO queued_items VALUES ('\(id)')")
+    sql(".codex/queue_1.sqlite","INSERT INTO queued_items VALUES ('\(id)','\(id)')")
     c.inspectDesktop()
-    precondition(c.j.status == "已排入原串")
+    var opened=[Int]()
+    c.wakeRequest = { t,done in
+        precondition(t.id == id)
+        opened.append(t.provider)
+        done("mock wake")
+    }
+    func checkWake(_ provider:Int) {
+        let n = opened.count
+        precondition(c.j.status == "等待喚醒" && c.j.active && c.j.lastWake == nil)
+        if ProcessInfo.processInfo.environment["REAL_TIMER"] == "1" {
+            RunLoop.main.run(until:Date().addingTimeInterval(31))
+        } else {
+            c.j.desktopSent = Date().addingTimeInterval(-31)
+            c.inspectDesktop()
+        }
+        precondition(opened.count == n+1 && opened.last == provider)
+        c.j = try! JSONDecoder().decode(Job.self,from:JSONEncoder().encode(c.j))
+        c.inspectDesktop()
+        precondition(opened.count == n+1)
+        c.j.lastWake = Date().addingTimeInterval(-31)
+        c.inspectDesktop()
+        precondition(opened.count == n+2 && c.j.wakeCount == 2)
+    }
+    checkWake(0)
     sql(".codex/queue_1.sqlite","DELETE FROM queued_items")
     sql(turns,"INSERT INTO thread_turns VALUES ('\(id)','desktop-turn','inProgress','',2)")
     sql(turns,#"INSERT INTO thread_items VALUES ('\#(id)','userMessage','{"content":[{"text":"desktop-custom"}]}',1)"#)
@@ -237,8 +260,11 @@ import SQLite3
     precondition(c.j.deliveryID != token && c.j.rounds == 1)
     RelaySidecar.scan();RelaySidecar.scan()
     c.inspectDesktop()
+    checkWake(1)
+    RelaySidecar.scan()
     let sends = try! String(contentsOf:delivered,encoding:.utf8)
-    precondition(sends == "1\n" && c.j.status == "已排入原串")
+    precondition(sends == "1\n" && c.j.status == "等待喚醒")
+    print("PASS: two wakes per provider, persistent 30s cooldown, no duplicate delivery")
     print("PASS: Antigravity sidecar preflight database retry, same UUID target, model, instruction and one delivery")
     print("PASS: custom desktop message, queue, original turn, restart, completion, no duplicate")
     print("PASS: legacy migration, writer lock and recovery, parallel projects, nested folder queue, separate settings and pause")
@@ -248,5 +274,5 @@ import SQLite3
  }
 }
 EOF
-swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
 "$work/check" "$work"
