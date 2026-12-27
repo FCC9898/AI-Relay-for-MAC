@@ -1,0 +1,7 @@
+{
+ "display_name": "AI Relay · 桌面原串續工",
+ "description": "只處理 AI Relay 已確認的 Antigravity 原串訊息，核對對話及送出編號，不建立新對話。",
+ "command": "./relay-agent",
+ "args": [],
+ "restart_policy": "on-failure"
+}

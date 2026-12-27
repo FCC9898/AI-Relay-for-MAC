@@ -1,0 +1,192 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+# Replace paths only in the isolated test build. Never start a real CLI.
+sed 's|^let storage = .*|let storage = URL(fileURLWithPath:CommandLine.arguments[1])|; /@main struct RelayApp/,$d' App.swift > "$work/App.swift"
+sed 's/var root = home/var root = storage.path/' History.swift > "$work/History.swift"
+sed 's|^let binaries = .*|let binaries = [storage.path+"/a",storage.path+"/b"]|' Engine.swift > "$work/Engine.swift"
+cat > "$work/a" <<'EOF'
+#!/bin/sh
+if [ "$1" = queue ]; then
+  [ "$2" = --thread ] && [ "$3" = "$(cat "${0%/*}/thread")" ] && [ "$4" = --message ] && [ "$5" = "desktop-custom" ] || exit 10
+  echo 1 >> "${0%/*}/delivered"
+  echo "Queued message"
+  echo "Warning: could not resume" >&2
+  exit 0
+fi
+if [ "$1" = app-server ]; then
+  read -r hello
+  read -r ready
+  read -r limits
+  if [ -e "${0%/*}/available" ]; then percent=30; else percent=100; fi
+  echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300},"secondary":{"usedPercent":'"$percent"',"windowDurationMins":10080,"resetsAt":2100000000}}}}'
+  exit
+fi
+if [ -e "${0%/*}/available" ]; then
+  if [ -e "${0%/*}/writer" ]; then echo 'Error: already has an active writer' >&2;exit 1;fi
+  if [ -e "${0%/*}/slow" ]; then sleep 1;fi
+  while [ "$1" != -o ]; do shift; done
+  if [ "$3" != "" ] && [ "$3" = "$(cat "${0%/*}/thread" 2>/dev/null)" ]; then
+    case "$4" in *reserved-command*) touch "${0%/*}/received";; *) exit 9;; esac
+  fi
+  echo RELAY_DONE > "$2"; exit
+fi
+echo 'usage limit reached' >&2
+exit 1
+EOF
+cat > "$work/b" <<'EOF'
+#!/bin/sh
+echo '{"status":"SUCCESS","response":"RELAY_DONE"}'
+EOF
+chmod +x "$work/a" "$work/b"
+cat > "$work/Schedule.swift" <<'EOF'
+import SwiftUI
+import SQLite3
+@main struct Schedule {
+ @MainActor static func main() {
+    defer {try? fm.removeItem(at:storage)}
+    do {
+        var legacy = Job(folder:storage.path,goal:"restore",status:"需要確認",last:"already has an active writer")
+        legacy.codexID = UUID().uuidString
+        try! JSONEncoder().encode(legacy).write(to:state)
+        let migrated = Board()
+        precondition(migrated.current?.j.status == "等待原串解鎖")
+        migrated.current?.pause()
+        migrated.remove(migrated.current!)
+    }
+    let board = Board(); let c = board.current!
+    precondition(c.owns && c.j.status == "待命")
+    c.j.folder = storage.path
+    c.j.goal = "mock"
+    c.j.until = [Date().addingTimeInterval(0.8),Date().addingTimeInterval(1)]
+    c.start()
+    precondition(c.j.status == "等待額度")
+    RunLoop.main.run(until:Date().addingTimeInterval(0.35))
+    precondition(c.j.rounds == 0)
+    c.pause()
+    RunLoop.main.run(until:Date().addingTimeInterval(0.8))
+    precondition(c.j.rounds == 0)
+    c.j.until = [Date().addingTimeInterval(0.5),Date().addingTimeInterval(0.6)]
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(2.5))
+    precondition(c.j.status == "已完成" && c.j.rounds == 2 && c.activity == nil)
+    c.j = Job(folder:storage.path,goal:"scheduled")
+    c.j.plan = .timed
+    c.j.scheduledDate = Date().addingTimeInterval(0.7)
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(0.3))
+    precondition(c.j.status == "等待排程" && c.j.rounds == 0)
+    RunLoop.main.run(until:Date().addingTimeInterval(1.0))
+    precondition(c.j.status == "等待額度" && c.j.current == 0 && c.j.until[0].timeIntervalSince1970 == 2100000005)
+    c.pause()
+    fm.createFile(atPath:storage.appendingPathComponent("available").path,contents:nil)
+    c.j.until[0] = Date()
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(1.2))
+    precondition(c.j.rounds == 1 && c.j.status == "已完成" && c.j.current == 0)
+    c.j = Job(folder:storage.path,goal:"auto")
+    c.j.plan = .automatic
+    c.j.finish(Reply(body:"usage limit",ok:false,limited:true))
+    precondition(c.j.current == 0)
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(c.j.status == "已完成" && c.j.current == 0)
+    func sql(_ file:String,_ command:String){
+        var db:OpaquePointer?
+        precondition(sqlite3_open(storage.appendingPathComponent(file).path,&db) == SQLITE_OK)
+        defer {sqlite3_close(db)}
+        precondition(sqlite3_exec(db,command,nil,nil,nil) == SQLITE_OK)
+    }
+    let id = UUID().uuidString
+    let turns = ".codex/thread_history_1.sqlite"
+    try! fm.createDirectory(at:storage.appendingPathComponent(".codex"),withIntermediateDirectories:true)
+    sql(".codex/state_5.sqlite","CREATE TABLE threads(id,name,title,cwd,updated_at,archived,source); INSERT INTO threads VALUES ('\(id)','test','test','\(storage.path)',0,0,'vscode')")
+    sql(turns,"CREATE TABLE thread_turns(thread_id,turn_id,status,error_json,rollout_ordinal); INSERT INTO thread_turns VALUES ('\(id)','a','inProgress','',1)")
+    var j = Job(folder:storage.path,goal:"watch")
+    j.plan = .reserved; j.watching = true; j.codexID = id
+    j.origin = try! DesktopHistory().list(0).first!
+    j.instruction = "reserved-command"
+    try! id.write(to:storage.appendingPathComponent("thread"),atomically:true,encoding:.utf8)
+    j.schedule(Date())
+    c.j = try! JSONDecoder().decode(Job.self,from:JSONEncoder().encode(j))
+    c.tick()
+    precondition(c.j.status == "預約監看" && c.j.rounds == 0)
+    sql(turns,"UPDATE thread_turns SET status='completed'")
+    c.watch()
+    precondition(c.j.status == "預約結束" && !c.j.active)
+    c.j = j
+    sql(turns,"UPDATE thread_turns SET turn_id='other',status='inProgress'")
+    c.watch()
+    precondition(c.j.status == "預約失效")
+    c.j = j
+    sql(turns,"UPDATE thread_turns SET turn_id='a',status='failed',error_json='usageLimitExceeded'")
+    c.watch()
+    RunLoop.main.run(until:Date().addingTimeInterval(1.5))
+    precondition(c.j.status == "已完成" && c.j.rounds == 1 && c.j.current == 0)
+    precondition(fm.fileExists(atPath:storage.appendingPathComponent("received").path))
+    let writer = storage.appendingPathComponent("writer")
+    fm.createFile(atPath:writer.path,contents:nil)
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(c.j.status == "等待原串解鎖" && c.j.current == 0 && c.j.active && c.j.codexID == id)
+    try! fm.removeItem(at:writer)
+    c.j.until[0] = Date();c.tick()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(c.j.status == "已完成" && c.j.codexID == id)
+    fm.createFile(atPath:storage.appendingPathComponent("slow").path,contents:nil)
+    for dir in ["left","right","left/child"] {
+        let path = storage.appendingPathComponent(dir)
+        try! fm.createDirectory(at:path,withIntermediateDirectories:true)
+        var job = Job(folder:path.path,goal:dir)
+        job.instruction = dir;job.codexModel = "model-"+dir
+        try! board.add(job)
+        board.current!.tick()
+    }
+    precondition(board.items.count == 4 && board.items.filter{$0.runner != nil}.count == 2)
+    let child = board.current!
+    precondition(child.j.status == "等待專案")
+    child.pause()
+    RunLoop.main.run(until:Date().addingTimeInterval(1.6))
+    precondition(board.items.filter{$0.j.status == "已完成"}.count == 3 && child.j.status == "已暫停")
+    let saved = try! JSONDecoder().decode([Job].self,from:Data(contentsOf:queueFile))
+    precondition(saved.count == 4 && saved[0].instruction == "left/child" && saved[1].codexModel == "model-right")
+    sql(".codex/queue_1.sqlite","CREATE TABLE queued_items(thread_id)")
+    sql(turns,"CREATE TABLE thread_items(thread_id,item_type,item_json,rollout_ordinal)")
+    var original = c.j
+    original.desktopMode = true
+    original.instruction = "desktop-custom"
+    original.status = "待命"
+    original.last = ""
+    original.plan = .automatic
+    original.until[0] = Date()
+    precondition(original.prompt == "desktop-custom")
+    c.j = original
+    c.start()
+    RunLoop.main.run(until:Date().addingTimeInterval(1.2))
+    precondition(c.j.status == "已排入原串")
+    sql(".codex/queue_1.sqlite","INSERT INTO queued_items VALUES ('\(id)')")
+    c.inspectDesktop()
+    precondition(c.j.status == "已排入原串")
+    sql(".codex/queue_1.sqlite","DELETE FROM queued_items")
+    sql(turns,"INSERT INTO thread_turns VALUES ('\(id)','desktop-turn','inProgress','',2)")
+    sql(turns,#"INSERT INTO thread_items VALUES ('\#(id)','userMessage','{"content":[{"text":"desktop-custom"}]}',1)"#)
+    c.inspectDesktop()
+    precondition(c.j.status == "桌面執行中")
+    c.j = try! JSONDecoder().decode(Job.self,from:JSONEncoder().encode(c.j))
+    c.j.until[0] = Date()
+    c.tick()
+    sql(turns,"UPDATE thread_turns SET status='completed' WHERE turn_id='desktop-turn'")
+    c.inspectDesktop()
+    let count = try! String(contentsOf:storage.appendingPathComponent("delivered"),encoding:.utf8)
+    precondition(c.j.status == "桌面回合結束" && count == "1\n")
+    print("PASS: custom desktop message, queue, original turn, restart, completion, no duplicate")
+    print("PASS: legacy migration, writer lock and recovery, parallel projects, nested folder queue, separate settings and pause")
+    print("PASS: active watch, restored reservation, completed turn, new turn, quota failure to same-thread recovery")
+    print("PASS: timed wait, weekly quota, same-provider recovery, auto start")
+    print("PASS: timer, cancellation, deferred retry, automatic switch, completion")
+ }
+}
+EOF
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift "$work/History.swift" Quota.swift "$work/Schedule.swift" -o "$work/check"
+"$work/check" "$work"
