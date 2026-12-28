@@ -17,6 +17,12 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     }
     var current:Controller? {items.first{$0.j.id == selected} ?? items.first}
     private var lock:Int32 = -1
+    @Published var english = UIStrings.english {
+        didSet {
+            UserDefaults.standard.set(english,forKey:"englishUI")
+            (NSApp?.delegate as? Delegate)?.updateMenu()
+        }
+    }
     var owns = false
     init(){
         do {
@@ -433,18 +439,18 @@ struct JobRow:View {
             HStack {
                 Text(names[j.current]).font(.caption.bold())
                 Spacer()
-                Text(c.stopping ? "正在停止" : j.status).font(.caption.bold())
+                Text(c.stopping ? tr("正在停止") : tr(j.status)).font(.caption.bold())
                     .foregroundStyle(j.status == "需要確認" ? Color.red : j.status == "執行中" ? .green : j.active ? .orange : .secondary)
             }
-            Text(j.title).lineLimit(2).font(.headline)
-            Text((j.current == 0 ? j.codexModel : j.model) ?? "預設模型").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(j.origin == nil && j.goal.isEmpty ? tr("新任務") : j.title).lineLimit(2).font(.headline)
+            Text((j.current == 0 ? j.codexModel : j.model) ?? tr("預設模型")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if j.status == "等待喚醒",let sent = j.desktopSent {
-                HStack {Text("已等候");Text(sent,style:.timer).monospacedDigit();Text("喚醒 "+String(j.wakeCount ?? 0)+" 次")}.font(.caption)
-                Text(j.reason ?? "").font(.caption).foregroundStyle(.orange).lineLimit(2)
+                HStack {Text(tr("已等候"));Text(sent,style:.timer).monospacedDigit();Text(tr("喚醒 ")+String(j.wakeCount ?? 0)+(UIStrings.english ? "" : " 次"))}.font(.caption)
+                Text(displayMessage(j.reason ?? "")).font(.caption).foregroundStyle(.orange).lineLimit(2)
             } else if j.active, j.until[j.current] > Date(),j.status != "預約監看" {
                 Label(j.until[j.current].formatted(date:.abbreviated,time:.shortened),systemImage:"clock")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if let plan = j.plan {Text(plan.rawValue).font(.caption).foregroundStyle(.secondary)}
+            } else if let plan = j.plan {Text(tr(plan.rawValue)).font(.caption).foregroundStyle(.secondary)}
         }.padding(11).frame(maxWidth:.infinity,alignment:.leading)
         .background(selected ? Color.accentColor.opacity(0.14) : Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:10))
         .overlay(RoundedRectangle(cornerRadius:10).stroke(selected ? Color.accentColor.opacity(0.6) : .clear))
@@ -459,10 +465,10 @@ struct Desk:View {
             VStack(alignment:.leading,spacing:13){
                 Label("AI Relay",systemImage:"arrow.triangle.swap").font(.title.bold())
                 HStack {
-                    Button("接管既有對話",systemImage:"plus.bubble"){picking = true}.buttonStyle(.borderedProminent)
-                    Button("新任務"){board.draft()}
+                    Button(tr("接管既有對話"),systemImage:"plus.bubble"){picking = true}.buttonStyle(.borderedProminent)
+                    Button(tr("新任務")){board.draft()}
                 }.disabled(!board.owns)
-                Text("任務與排程 · "+String(board.items.count)).font(.headline).foregroundStyle(.secondary)
+                Text(tr("任務與排程 · ")+String(board.items.count)).font(.headline).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(spacing:8){
                         ForEach(board.items,id:\.j.id){ item in
@@ -472,15 +478,21 @@ struct Desk:View {
                         }
                     }
                 }
-                Toggle("等額度時允許睡眠",isOn:$board.allowSleep).toggleStyle(.checkbox)
-                Text("關閉視窗後繼續執行。退出 App 會停止排程。").font(.caption).foregroundStyle(.secondary)
-                Button("顯示本機紀錄"){NSWorkspace.shared.open(storage)}.buttonStyle(.link)
+                Picker("Language / 語言",selection:$board.english) {
+                    Text("繁體中文").tag(false)
+                    Text("English").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                Toggle(tr("等額度時允許睡眠"),isOn:$board.allowSleep).toggleStyle(.checkbox)
+                Text(tr("關閉視窗後繼續執行。退出 App 會停止排程。")).font(.caption).foregroundStyle(.secondary)
+                Button(tr("顯示本機紀錄")){NSWorkspace.shared.open(storage)}.buttonStyle(.link)
             }.padding(18).frame(width:290).background(Color(nsColor:.controlBackgroundColor))
             Divider()
             if let item = board.current,board.owns {
                 JobDetail(c:item).id(item.j.id)
-            } else {Text(board.error).padding().frame(maxWidth:.infinity)}
+            } else {Text(displayMessage(board.error)).padding().frame(maxWidth:.infinity)}
         }.frame(minWidth:940,minHeight:650)
+        .id(board.english)
+        .environment(\.locale,Locale(identifier:board.english ? "en_US" : "zh_TW"))
         .sheet(isPresented:$picking){ThreadPicker(board:board)}
     }
 }
@@ -493,86 +505,86 @@ struct JobDetail:View {
         ScrollView {
             VStack(alignment:.leading,spacing:15){
                 HStack {
-                    Text(job.origin?.title ?? "開發任務").font(.title2.bold()).lineLimit(2)
+                    Text(job.origin?.title ?? tr("開發任務")).font(.title2.bold()).lineLimit(2)
                     Spacer()
                     if job.status == "執行中" {ProgressView().controlSize(.small)}
-                    Text(c.stopping ? "正在停止" : job.status).bold().foregroundStyle(job.active ? Color.teal : .secondary)
+                    Text(c.stopping ? tr("正在停止") : tr(job.status)).bold().foregroundStyle(job.active ? Color.teal : .secondary)
                 }
                 HStack {
-                    Button("選擇專案…"){
+                    Button(tr("選擇專案…")){
                         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
                         if p.runModal() == .OK,let u = p.url {c.j.folder = u.path;c.save()}
                     }
-                    Text(job.folder.isEmpty ? "尚未指定資料夾" : job.folder).lineLimit(1).truncationMode(.middle).help(job.folder)
+                    Text(job.folder.isEmpty ? tr("尚未指定資料夾") : job.folder).lineLimit(1).truncationMode(.middle).help(job.folder)
                 }.disabled(locked || job.rounds > 0 || job.origin != nil)
-                Text(job.origin.map{(job.desktopMode == true ? names[$0.provider]+" 原串續工" : $0.kind)+" · "+$0.title} ?? "任務目標與驗收條件").lineLimit(1).font(.headline)
+                Text(job.origin.map{(job.desktopMode == true ? names[$0.provider]+tr(" 原串續工") : tr($0.kind))+" · "+$0.title} ?? tr("任務目標與驗收條件")).lineLimit(1).font(.headline)
                 if let instruction = job.instruction {
-                    Text("自訂續工指令 · "+instruction).lineLimit(2).help(instruction).textSelection(.enabled)
+                    Text(tr("自訂續工指令 · ")+instruction).lineLimit(2).help(instruction).textSelection(.enabled)
                 }
                 TextEditor(text:$c.j.goal).font(.body).padding(8).frame(height:100).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(locked || job.rounds > 0 || job.origin != nil)
                 HStack {
-                    Picker("優先使用",selection:$c.j.first){ Text("Codex").tag(0);Text("Antigravity").tag(1) }.frame(width:205).disabled(locked || job.rounds > 0 || job.origin != nil)
+                    Picker(tr("優先使用"),selection:$c.j.first){ Text("Codex").tag(0);Text("Antigravity").tag(1) }.frame(width:205).disabled(locked || job.rounds > 0 || job.origin != nil)
                     Spacer()
-                    Button("移除"){
-                        let a = NSAlert();a.messageText = "從清單移除此任務？";a.informativeText = "會保留原對話、專案檔案和自訂指令。";a.addButton(withTitle:"移除");a.addButton(withTitle:"取消")
+                    Button(tr("移除")){
+                        let a = NSAlert();a.messageText = tr("從清單移除此任務？");a.informativeText = tr("會保留原對話、專案檔案和自訂指令。");a.addButton(withTitle:tr("移除"));a.addButton(withTitle:tr("取消"))
                         if a.runModal() == .alertFirstButtonReturn {c.board?.remove(c)}
                     }.disabled(locked)
                     if job.desktopSent != nil {
-                        if job.status == "等待喚醒" {Button("暫停喚醒"){c.pause()}}
-                        else if job.active {Text("桌面接手中").foregroundStyle(.secondary)}
-                        else {Button("重新檢查原串"){c.start()}}
-                    } else if job.active { Button("暫停"){c.pause()}.disabled(c.stopping) }
+                        if job.status == "等待喚醒" {Button(tr("暫停喚醒")){c.pause()}}
+                        else if job.active {Text(tr("桌面接手中")).foregroundStyle(.secondary)}
+                        else {Button(tr("重新檢查原串")){c.start()}}
+                    } else if job.active { Button(tr("暫停")){c.pause()}.disabled(c.stopping) }
                     else if ["桌面回合結束","預約結束","預約失效"].contains(job.status) {
-                        Text("已停止監看").foregroundStyle(.secondary)
+                        Text(tr("已停止監看")).foregroundStyle(.secondary)
                     } else {
-                        Button(job.watching == true ? "繼續監看" : job.rounds == 0 ? "開始接力" : "繼續任務"){c.start()}
+                        Button(job.watching == true ? tr("繼續監看") : job.rounds == 0 ? tr("開始接力") : tr("繼續任務")){c.start()}
                         .buttonStyle(.borderedProminent).disabled(c.stopping || job.status == "已完成" || job.folder.isEmpty || job.goal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !c.owns)
                     }
                 }
-                Text(job.plan.map{$0.rawValue+" · 僅使用 "+names[job.first]+" · 排程期間請保持 App 開啟"} ?? "開始後，兩個服務都可讀寫所選專案並接收任務內容。請選擇可信任的專案。").font(.callout).foregroundStyle(.secondary)
-                if job.desktopMode == true {Text(job.current == 0 ? "桌面原串續工 · 沿用原對話模型" : "桌面原串續工 · Antigravity").foregroundStyle(.teal)}
+                Text(job.plan.map{tr($0.rawValue)+tr(" · 僅使用 ")+names[job.first]+tr(" · 排程期間請保持 App 開啟")} ?? tr("開始後，兩個服務都可讀寫所選專案並接收任務內容。請選擇可信任的專案。")).font(.callout).foregroundStyle(.secondary)
+                if job.desktopMode == true {Text(job.current == 0 ? tr("桌面原串續工 · 沿用原對話模型") : tr("桌面原串續工 · Antigravity")).foregroundStyle(.teal)}
                 if job.desktopMode == true && job.current == 1 {
                     HStack {
-                        Button("檢查喚醒權限") {
-                            if AXIsProcessTrusted() {permissionMessage = "已允許輔助使用"}
+                        Button(tr("檢查喚醒權限")) {
+                            if AXIsProcessTrusted() {permissionMessage = tr("已允許輔助使用")}
                             else {
-                                permissionMessage = "請允許 AI Relay 使用輔助使用功能，再按一次檢查。"
+                                permissionMessage = tr("請允許 AI Relay 使用輔助使用功能，再按一次檢查。")
                                 if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
                             }
                         }
-                        Text(permissionMessage.isEmpty ? "Antigravity 自動選取原串需要輔助使用權限。" : permissionMessage).font(.caption)
+                        Text(permissionMessage.isEmpty ? tr("Antigravity 自動選取原串需要輔助使用權限。") : permissionMessage).font(.caption)
                     }
                 }
                 if job.status == "等待喚醒",let sent = job.desktopSent {
-                    HStack {Text("已等候");Text(sent,style:.timer).monospacedDigit().fixedSize();Text("每 30 秒嘗試開啟原串，不重送指令。暫停喚醒不會撤回訊息。")}
+                    HStack {Text(tr("已等候"));Text(sent,style:.timer).monospacedDigit().fixedSize();Text(tr("每 30 秒嘗試開啟原串，不重送指令。暫停喚醒不會撤回訊息。"))}
                 }
                 if let reason = job.reason {
-                    Text(reason).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    Text(displayMessage(reason)).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }
                 if job.desktopMode != true && (job.status == "等待原串解鎖" || (job.status == "需要確認" && job.writerConflict)) {
                     HStack {
-                        Button("重試原串"){c.retry(false)}
-                        Button("分支續工…"){
-                            let a = NSAlert();a.messageText = "另開 Codex 對話分支？"
-                            a.informativeText = "分支會在相同資料夾工作，後續訊息會留在新對話。"
-                            a.addButton(withTitle:"在分支續工");a.addButton(withTitle:"取消")
+                        Button(tr("重試原串")){c.retry(false)}
+                        Button(tr("分支續工…")){
+                            let a = NSAlert();a.messageText = tr("另開 Codex 對話分支？")
+                            a.informativeText = tr("分支會在相同資料夾工作，後續訊息會留在新對話。")
+                            a.addButton(withTitle:tr("在分支續工"));a.addButton(withTitle:tr("取消"))
                             if a.runModal() == .alertFirstButtonReturn {c.retry(true)}
                         }
                     }
                 }
-                if !c.error.isEmpty {Text(c.error).foregroundStyle(.red)}
-                if job.status == "預約監看" {Text("每 30 秒檢查原對話。只有因額度耗盡而停止才會接管。").foregroundStyle(.orange)}
-                if let model = job.model ?? job.codexModel {Text("續工模型 · "+model).font(.caption).foregroundStyle(.secondary)}
-                if let summary = job.usageSummary,job.active {Text(summary).font(.caption).foregroundStyle(.secondary)}
+                if !c.error.isEmpty {Text(displayMessage(c.error)).foregroundStyle(.red)}
+                if job.status == "預約監看" {Text(tr("每 30 秒檢查原對話。只有因額度耗盡而停止才會接管。")).foregroundStyle(.orange)}
+                if let model = job.model ?? job.codexModel {Text(tr("續工模型 · ")+model).font(.caption).foregroundStyle(.secondary)}
+                if let summary = job.usageSummary,job.active {Text(displayMessage(summary)).font(.caption).foregroundStyle(.secondary)}
                 if ["等待資料庫恢復","等待額度","等待排程","等待原串解鎖","等待專案"].contains(job.status) {
-                    Text("下次執行或查詢 "+job.until[job.current].formatted()).foregroundStyle(.orange)
+                    Text(tr("下次執行或查詢 ")+job.until[job.current].formatted()).foregroundStyle(.orange)
                 }
                 Divider()
-                HStack {Text("工作紀錄").font(.headline);Spacer();Text("第 \(job.rounds) 次執行").foregroundStyle(.secondary)}
+                HStack {Text(tr("工作紀錄")).font(.headline);Spacer();Text(UIStrings.english ? "Run \(job.rounds)" : "第 \(job.rounds) 次執行").foregroundStyle(.secondary)}
                 Group {
                     VStack(alignment:.leading,spacing:9) {
-                        if job.log.isEmpty {Text("開始後會在這裡顯示交接時間與執行結果。").foregroundStyle(.secondary)}
-                        ForEach(job.log.indices,id:\.self){ k in Text(job.log[k]).monospacedDigit()
+                        if job.log.isEmpty {Text(tr("開始後會在這裡顯示交接時間與執行結果。")).foregroundStyle(.secondary)}
+                        ForEach(job.log.indices,id:\.self){ k in Text(displayMessage(job.log[k])).monospacedDigit()
                             if k == 0 && !job.last.isEmpty {Text(job.last).foregroundStyle(.secondary).padding(10).background(.quaternary,in:RoundedRectangle(cornerRadius:8))}
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
@@ -584,13 +596,17 @@ struct JobDetail:View {
 @MainActor final class Delegate:NSObject,NSApplicationDelegate {
     let board = Board()
     var window:NSWindow!
-    func applicationDidFinishLaunching(_ notification:Notification){
+    func updateMenu(){
         let app = NSApplication.shared
         let menu = NSMenu();let main = menu.addItem(withTitle:"AI Relay",action:nil,keyEquivalent:"");main.submenu = NSMenu()
-        main.submenu?.addItem(withTitle:"退出 AI Relay",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-        let edit = menu.addItem(withTitle:"編輯",action:nil,keyEquivalent:""); edit.submenu = NSMenu()
-        for (title,action,key) in [("還原","undo:","z"),("剪下","cut:","x"),("複製","copy:","c"),("貼上","paste:","v"),("全選","selectAll:","a")] { edit.submenu?.addItem(withTitle:title,action:Selector(action),keyEquivalent:key) }
+        main.submenu?.addItem(withTitle:tr("退出 AI Relay"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let edit = menu.addItem(withTitle:tr("編輯"),action:nil,keyEquivalent:""); edit.submenu = NSMenu()
+        for (title,action,key) in [(tr("還原"),"undo:","z"),(tr("剪下"),"cut:","x"),(tr("複製"),"copy:","c"),(tr("貼上"),"paste:","v"),(tr("全選"),"selectAll:","a")] { edit.submenu?.addItem(withTitle:title,action:Selector(action),keyEquivalent:key) }
         app.mainMenu = menu
+    }
+    func applicationDidFinishLaunching(_ notification:Notification){
+        let app = NSApplication.shared
+        updateMenu()
         window = NSWindow(contentViewController:NSHostingController(rootView:Desk(board:board)))
         window.title = "AI Relay";window.isReleasedWhenClosed = false;window.setContentSize(NSSize(width:1050,height:740));window.center();window.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(rearm),name:NSWorkspace.didWakeNotification,object:nil)

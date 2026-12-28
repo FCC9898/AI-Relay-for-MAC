@@ -67,6 +67,17 @@ import SQLite3
         migrated.remove(migrated.current!)
     }
     let board = Board(); let c = board.current!
+    let previousLanguage = UserDefaults.standard.object(forKey:"englishUI")
+    let snapshot = try! Data(contentsOf:queueFile)
+    board.english = true
+    precondition(tr("等待喚醒") == "Waiting to wake" && tr("接管既有對話") == "Use existing chat")
+    precondition(displayMessage("每週 剩餘 75%") == "Weekly remaining 75%")
+    board.english = false
+    precondition(tr("等待喚醒") == "等待喚醒")
+    UserDefaults.standard.set(previousLanguage,forKey:"englishUI")
+    let afterLanguage = try! Data(contentsOf:queueFile)
+    precondition(snapshot == afterLanguage)
+    print("PASS: bilingual UI leaves scheduled jobs untouched")
     precondition(c.owns && c.j.status == "待命")
     c.j.folder = storage.path
     c.j.goal = "mock"
@@ -274,5 +285,5 @@ import SQLite3
  }
 }
 EOF
-swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Language.swift Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
 "$work/check" "$work"

@@ -1,6 +1,14 @@
-# AI Relay 1.9.0
+# AI Relay 1.10.0
 
 macOS 的 Codex 和 Antigravity 桌面對話排程工具。排程期間請保持 AI Relay 開啟。桌面原串續工也需要對應的桌面 App。[Antigravity 連接程式設定](Sidecar/README.md)
+
+在左側欄選擇「繁體中文」或「English」。切換會立即生效並記住偏好，既有排程、對話內容與送出的指令保持原樣。
+
+## English
+
+Choose **English** in the sidebar. The interface updates immediately and remembers your preference. Switching languages does not translate or modify prompts, chat history or scheduled jobs.
+
+Select **Use existing chat**, choose a conversation, review your instruction and choose when to resume. Keep AI Relay and the desktop client open. Wake attempts open the queued chat without sending another message. Antigravity requires macOS Accessibility permission for automatic selection.
 
 ## 等待喚醒
 
