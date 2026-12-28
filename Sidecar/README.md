@@ -1,5 +1,7 @@
 # AI Relay 與 Antigravity 桌面原串
 
+[English setup guide](../README.en.md#antigravity-setup)
+
 在 AI Relay 選擇「接管既有對話」→ Antigravity → 對話，勾選「桌面原串續工」。選擇本次要用的模型，填入指令並預覽。若選擇「額度恢復後續工」且已有可用額度，按確認後會立即送出。請讓 Antigravity 和 AI Relay 保持開啟。
 
 「預約接管」只在原工作因額度停止時接手。若原工作已正常結束、有新指令或還在等待操作，不會直接覆寫它。
@@ -12,7 +14,7 @@ Antigravity 在 Automations 中管理「AI Relay · 桌面原串續工」。關�
 
 ## 重新建置
 
-在 AIRelay 原始碼目錄執行 `bash Sidecar/build.sh` 及 `python3 Sidecar/install.py`。重新建置後若舊背景程式仍在執行，可在 Automations 中關閉再啟用它。安裝程式只設定 ai-relay-desktop，沒有配置預先授權的工作區或工具。
+在 AI-Relay-for-MAC 專案根目錄執行 `bash Sidecar/build.sh` 及 `python3 Sidecar/install.py`。重新建置後若舊背景程式仍在執行，可在 Automations 中關閉再啟用它。安裝程式只設定 ai-relay-desktop，沒有配置預先授權的工作區或工具。
 
 [Google Sidecars 文件](https://antigravity.google/docs/sidecars/)
 

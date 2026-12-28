@@ -1,20 +1,18 @@
 # AI Relay 1.10.0
 
+**繁體中文** · [English](README.en.md)
+
+AI Relay schedules Codex and Antigravity desktop chats on macOS. [Read the English setup guide](README.en.md).
+
 macOS 的 Codex 和 Antigravity 桌面對話排程工具。排程期間請保持 AI Relay 開啟。桌面原串續工也需要對應的桌面 App。[Antigravity 連接程式設定](Sidecar/README.md)
 
 在左側欄選擇「繁體中文」或「English」。切換會立即生效並記住偏好，既有排程、對話內容與送出的指令保持原樣。
-
-## English
-
-Choose **English** in the sidebar. The interface updates immediately and remembers your preference. Switching languages does not translate or modify prompts, chat history or scheduled jobs.
-
-Select **Use existing chat**, choose a conversation, review your instruction and choose when to resume. Keep AI Relay and the desktop client open. Wake attempts open the queued chat without sending another message. Antigravity requires macOS Accessibility permission for automatic selection.
 
 ## 等待喚醒
 
 Codex 確認佇列編號與原串一致，或 Antigravity 已受理但尚未開始時，AI Relay 會顯示等待時間與最近結果。從送出起每 30 秒嘗試開啟原串，可能切換桌面視窗。喚醒不會再次傳送指令。若要停止，請按「暫停喚醒」，已排隊的訊息仍可能執行。
 
-Codex 使用 ChatGPT 的原串連結。Antigravity 需要在 macOS「隱私權與安全性 → 輔助使用」允許 AI Relay，並展開對話列表。若名稱重複或無法定位，程式會顯示原因。開啟視窗不代表任務已開始，仍須確認原串出現新回合。
+Codex 使用 ChatGPT 的原串連結。Antigravity 需要在 macOS「隱私權與安全性 → 裝置控制和資料取用」（部分版本顯示「輔助使用」）允許 AI Relay，並展開對話列表。若名稱重複或無法定位，程式會顯示原因。開啟視窗不代表任務已開始，仍須確認原串出現新回合。
 
 ## 資料庫恢復
 
@@ -28,7 +26,7 @@ Codex 原串傳送程序使用本機暫存目錄啟動，透過對話 ID 指定�
 
 ## 本機建置與驗證
 
-在 AIRelay 目錄執行以下指令。排程測試使用暫存資料庫與模擬 CLI，不會傳送真實指令。
+在 AI-Relay-for-MAC 專案根目錄執行以下指令。排程測試使用暫存資料庫與模擬 CLI，不會傳送真實指令。
 
 ```sh
 bash build.sh
