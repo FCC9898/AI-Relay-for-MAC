@@ -1,38 +1,84 @@
 # AI Relay 1.10.0
 
-**繁體中文** · [English](README.en.md)
+**English** · [繁體中文](README.zh-TW.md)
 
-AI Relay schedules Codex and Antigravity desktop chats on macOS. [Read the English setup guide](README.en.md).
+AI Relay is a macOS app for scheduling work in existing Codex and Antigravity conversations. You can give each chat its own resume instruction, choose when to run it, and track progress in one window. Tasks that share a project folder run in sequence.
 
-macOS 的 Codex 和 Antigravity 桌面對話排程工具。排程期間請保持 AI Relay 開啟。桌面原串續工也需要對應的桌面 App。[Antigravity 連接程式設定](Sidecar/README.md)
+## Build and launch
 
-在左側欄選擇「繁體中文」或「English」。切換會立即生效並記住偏好，既有排程、對話內容與送出的指令保持原樣。
-
-## 等待喚醒
-
-Codex 確認佇列編號與原串一致，或 Antigravity 已受理但尚未開始時，AI Relay 會顯示等待時間與最近結果。從送出起每 30 秒嘗試開啟原串，可能切換桌面視窗。喚醒不會再次傳送指令。若要停止，請按「暫停喚醒」，已排隊的訊息仍可能執行。
-
-Codex 使用 ChatGPT 的原串連結。Antigravity 需要在 macOS「隱私權與安全性 → 裝置控制和資料取用」（部分版本顯示「輔助使用」）允許 AI Relay，並展開對話列表。若名稱重複或無法定位，程式會顯示原因。開啟視窗不代表任務已開始，仍須確認原串出現新回合。
-
-## 資料庫恢復
-
-當桌面對話的 SQLite 資料庫暫時無法開啟、忙碌、鎖定或發生 I/O 錯誤時，主畫面顯示「等待資料庫恢復」。每 30 秒重試，Mac 睡眠時會延至喚醒後。按「暫停」可停止等待。
-
-- 指令送出前會重新確認額度、原串版本與專案路徑。Codex 桌面原串還會檢查待送佇列。
-- 已送出的指令只查核收件與進度，避免重複送出。
-- 原串已變更、找不到對話或資料庫結構不相容時，請先確認原對話再決定如何處理。
-
-Codex 原串傳送程序使用本機暫存目錄啟動，透過對話 ID 指定原專案。若傳送程序超過 60 秒會要求它結束，再核對原串收件狀態。
-
-## 本機建置與驗證
-
-在 AI-Relay-for-MAC 專案根目錄執行以下指令。排程測試使用暫存資料庫與模擬 CLI，不會傳送真實指令。
+Install the Swift compiler and macOS SDK using Xcode or the Xcode Command Line Tools. From the repository root, run the following commands.
 
 ```sh
 bash build.sh
+open "AI Relay.app"
+```
+
+Select **English** in the sidebar. AI Relay remembers your preference. Switching languages leaves chat history, instructions and scheduled jobs unchanged.
+
+Set up the services you plan to use. Sign in to the corresponding desktop app and CLI. This version expects the following paths.
+
+| Service | Desktop app | CLI |
+| --- | --- | --- |
+| Codex | `/Applications/ChatGPT.app` | `/opt/homebrew/bin/codex` |
+| Antigravity | `/Applications/Antigravity.app` | `~/.local/bin/agy` |
+
+For Antigravity, complete the [sidecar setup](#antigravity-setup) before scheduling a desktop chat.
+
+## Schedule a conversation
+
+1. Click **Use existing chat**, choose the service and select a conversation. Check the project folder and recent messages.
+2. Enable **Resume in desktop chat** to keep working in the original conversation. Codex keeps the original model. For Antigravity, select a model.
+3. Enter a custom instruction or leave it blank for the default. Use **Preview instruction** to review what will be sent.
+4. Choose a mode and confirm. Keep AI Relay and the desktop client running. Closing the AI Relay window keeps schedules active. Quitting the app stops scheduling.
+
+| Mode | When the instruction is sent |
+| --- | --- |
+| **After reset** | As soon as quota is available. **Send when available** can send immediately if you already have quota. |
+| **At a time** | At the selected time, after a quota check. If quota is exhausted, AI Relay waits for it to recover. |
+| **Monitor** | Only if the running turn stops because it reaches a quota limit. A normal finish ends monitoring. A new instruction invalidates the reservation. |
+
+## Antigravity setup
+
+Open and configure Antigravity first. The installer reads its existing `~/.gemini/config/config.json`. From the repository root, build and enable the sidecar.
+
+```sh
+bash Sidecar/build.sh
+python3 Sidecar/install.py
+```
+
+In Antigravity, check **Automations** for **AI Relay · 桌面原串續工**. After rebuilding, toggle the automation off and on if the old process is still running. Update the app and sidecar together.
+
+The sidecar runs with your local user permissions. It watches `~/Library/Application Support/AIRelay/jobs.json`, checks the conversation ID, revision, project and idle state, and records a unique receipt for each delivery. The installer does not preauthorize workspaces or tools. Keep the schedule file private and prevent other programs from editing it.
+
+Disable the automation to stop accepting new deliveries. Stop work already in progress from the original chat. See [Google’s sidecar documentation](https://antigravity.google/docs/sidecars/) for more details.
+
+## Waiting to wake
+
+When Codex has a matching queued message or Antigravity has accepted a request that has yet to start, AI Relay shows the elapsed time, attempt count and latest result. Every 30 seconds it tries to open the conversation without resending the instruction. This can switch the visible desktop window.
+
+- **Codex** opens a ChatGPT conversation link using the original thread ID.
+- **Antigravity** needs macOS Accessibility access to select the conversation. Use **Check wake access** and follow the prompt under **System Settings → Privacy & Security**. Keep the conversation list expanded. If multiple chats have the same title, AI Relay skips selection and explains why.
+
+**Running on desktop** means AI Relay detected an active turn in the original chat. **Pause wake attempts** stops further attempts to open the chat. A queued instruction can still run.
+
+## Database recovery
+
+**Waiting for database** means a local SQLite database is temporarily unavailable, busy or locked, or an I/O error occurred. AI Relay retries every 30 seconds while the Mac is awake. Checks resume after sleep.
+
+- Before sending, AI Relay checks quota, conversation revision and project path. Codex also checks the message queue.
+- If the Antigravity sidecar confirms a database failure before it launched the delivery command, AI Relay waits 30 seconds and repeats the checks.
+- Once delivery has started or its outcome is uncertain, AI Relay checks for receipt and progress without automatically resending. If you see **Needs attention**, inspect the original chat before retrying.
+
+The Codex queue command starts in a local temporary directory and targets the original conversation by ID. If the command runs for more than 60 seconds, AI Relay requests termination and checks whether the chat received the message.
+
+## Tests and local data
+
+Run these checks from the repository root. The scheduler tests use temporary databases and simulated CLIs. They do not send messages to real conversations.
+
+```sh
 bash TestSchedule.sh
 swiftc -module-cache-path /tmp/relay-swift-cache Engine.swift History.swift Quota.swift HistoryTests.swift -o /tmp/relayhistorytest
 /tmp/relayhistorytest
 ```
 
-Git 只追蹤原始碼、圖示、測試與安裝腳本等專案檔。個人排程與自訂指令保存在使用者的 Library/Application Support/AIRelay 目錄。
+Personal schedules and saved instructions live in `~/Library/Application Support/AIRelay/`, outside this repository. The source code is distributed under the [Apache License 2.0](LICENSE).

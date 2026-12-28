@@ -1,6 +1,6 @@
 # AI Relay 與 Antigravity 桌面原串
 
-[English setup guide](../README.en.md#antigravity-setup)
+[English setup guide](../README.md#antigravity-setup)
 
 在 AI Relay 選擇「接管既有對話」→ Antigravity → 對話，勾選「桌面原串續工」。選擇本次要用的模型，填入指令並預覽。若選擇「額度恢復後續工」且已有可用額度，按確認後會立即送出。請讓 Antigravity 和 AI Relay 保持開啟。
 
