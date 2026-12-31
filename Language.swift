@@ -6,6 +6,10 @@ enum UIStrings {
         UserDefaults.standard.object(forKey:"englishUI") as? Bool ?? (Locale.preferredLanguages.first?.hasPrefix("en") == true)
     }
     static let translations:[String:String] = [
+        "外觀設定": "Appearance",
+        "淺色": "Light",
+        "深色": "Dark",
+        "跟隨系統": "System",
         "已有另一個 AI Relay 正在執行，或無法鎖定設定檔。": "Another instance is running or settings are locked.",
         "執行中": "Running",
         "需要確認": "Needs attention",

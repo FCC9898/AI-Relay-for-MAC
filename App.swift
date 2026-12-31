@@ -17,6 +17,12 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     }
     var current:Controller? {items.first{$0.j.id == selected} ?? items.first}
     private var lock:Int32 = -1
+    @Published var appearance = RelayAppearance.saved {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue,forKey:RelayAppearance.key)
+            NSApp?.appearance = appearance.native
+        }
+    }
     @Published var english = UIStrings.english {
         didSet {
             UserDefaults.standard.set(english,forKey:"englishUI")
@@ -463,7 +469,14 @@ struct Desk:View {
     var body:some View {
         HStack(spacing:0){
             VStack(alignment:.leading,spacing:13){
-                Label("AI Relay",systemImage:"arrow.triangle.swap").font(.title.bold())
+                HStack {
+                    Image(systemName:"arrow.triangle.swap").font(.title2.bold()).foregroundStyle(.cyan).padding(7).background(Color.indigo.opacity(0.85),in:RoundedRectangle(cornerRadius:9))
+                    Text("AI Relay").font(.system(size:24,weight:.bold,design:.rounded))
+                    Spacer()
+                    ForEach(0..<4,id:\.self) { i in
+                        Capsule().fill(i<2 ? Color.cyan : Color.pink).frame(width:4,height:16).rotationEffect(.degrees(25))
+                    }
+                }
                 HStack {
                     Button(tr("接管既有對話"),systemImage:"plus.bubble"){picking = true}.buttonStyle(.borderedProminent)
                     Button(tr("新任務")){board.draft()}
@@ -482,15 +495,22 @@ struct Desk:View {
                     Text("繁體中文").tag(false)
                     Text("English").tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
+                VStack(alignment:.leading,spacing:5) {
+                    Label(tr("外觀設定"),systemImage:"circle.lefthalf.filled").font(.caption.bold())
+                    Picker(tr("外觀設定"),selection:$board.appearance) {
+                        ForEach(RelayAppearance.allCases,id:\.self) { mode in Text(mode.title).tag(mode) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
                 Toggle(tr("等額度時允許睡眠"),isOn:$board.allowSleep).toggleStyle(.checkbox)
                 Text(tr("關閉視窗後繼續執行。退出 App 會停止排程。")).font(.caption).foregroundStyle(.secondary)
                 Button(tr("顯示本機紀錄")){NSWorkspace.shared.open(storage)}.buttonStyle(.link)
-            }.padding(18).frame(width:290).background(Color(nsColor:.controlBackgroundColor))
+            }.padding(18).frame(width:290).background(RelaySky(sidebar:true))
             Divider()
             if let item = board.current,board.owns {
                 JobDetail(c:item).id(item.j.id)
             } else {Text(displayMessage(board.error)).padding().frame(maxWidth:.infinity)}
         }.frame(minWidth:940,minHeight:650)
+        .background(RelaySky())
         .id(board.english)
         .environment(\.locale,Locale(identifier:board.english ? "en_US" : "zh_TW"))
         .sheet(isPresented:$picking){ThreadPicker(board:board)}
@@ -589,7 +609,7 @@ struct JobDetail:View {
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
                 }.frame(minHeight:115)
-            }.padding(26)
+            }.padding(20).background(Color(nsColor:.windowBackgroundColor).opacity(0.92),in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(LinearGradient(colors:[.cyan.opacity(0.55),.purple.opacity(0.24),.pink.opacity(0.5)],startPoint:.topLeading,endPoint:.bottomTrailing))).padding(18).padding(.bottom,55)
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 }
@@ -606,6 +626,7 @@ struct JobDetail:View {
     }
     func applicationDidFinishLaunching(_ notification:Notification){
         let app = NSApplication.shared
+        app.appearance = board.appearance.native
         updateMenu()
         window = NSWindow(contentViewController:NSHostingController(rootView:Desk(board:board)))
         window.title = "AI Relay";window.isReleasedWhenClosed = false;window.setContentSize(NSSize(width:1050,height:740));window.center();window.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true)

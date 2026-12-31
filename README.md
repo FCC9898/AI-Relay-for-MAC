@@ -1,8 +1,10 @@
-# AI Relay 1.10.0
+# AI Relay 1.11.0
 
 **English** · [繁體中文](README.zh-TW.md)
 
 AI Relay is a macOS app for scheduling work in existing Codex and Antigravity conversations. You can give each chat its own resume instruction, choose when to run it, and track progress in one window. Tasks that share a project folder run in sequence.
+
+Under Language in the sidebar, choose Light, Dark, or System (default). The neon skyline adapts immediately. AI Relay remembers your choice across launches.
 
 ## Build and launch
 

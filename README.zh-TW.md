@@ -1,8 +1,10 @@
-# AI Relay 1.10.0
+# AI Relay 1.11.0
 
 **繁體中文** · [English](README.md)
 
 macOS 的 Codex 和 Antigravity 桌面對話排程工具。排程期間請保持 AI Relay 開啟。桌面原串續工也需要對應的桌面 App。[Antigravity 連接程式設定](Sidecar/README.md)
+
+在左側欄「語言」下方的「外觀設定」選擇淺色、深色或跟隨系統（預設）。霓虹城市背景會立即切換，重新開啟後也會保留偏好。
 
 在左側欄選擇「繁體中文」或「English」。切換會立即生效並記住偏好，既有排程、對話內容與送出的指令保持原樣。
 

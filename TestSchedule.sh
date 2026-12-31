@@ -70,9 +70,11 @@ import SQLite3
     let previousLanguage = UserDefaults.standard.object(forKey:"englishUI")
     let snapshot = try! Data(contentsOf:queueFile)
     board.english = true
+    precondition(RelayAppearance.allCases.map(\.title) == ["Light","Dark","System"])
     precondition(tr("等待喚醒") == "Waiting to wake" && tr("接管既有對話") == "Use existing chat")
     precondition(displayMessage("每週 剩餘 75%") == "Weekly remaining 75%")
     board.english = false
+    precondition(RelayAppearance.allCases.map(\.title) == ["淺色","深色","跟隨系統"])
     precondition(tr("等待喚醒") == "等待喚醒")
     UserDefaults.standard.set(previousLanguage,forKey:"englishUI")
     let afterLanguage = try! Data(contentsOf:queueFile)
@@ -99,6 +101,15 @@ import SQLite3
     c.start()
     RunLoop.main.run(until:Date().addingTimeInterval(0.3))
     precondition(c.j.status == "等待排程" && c.j.rounds == 0)
+    let beforeTheme = try! Data(contentsOf:queueFile)
+    let previousTheme = UserDefaults.standard.object(forKey:RelayAppearance.key)
+    let scheduled = c.j.scheduledDate
+    for mode in RelayAppearance.allCases {
+        board.appearance = mode
+        precondition(RelayAppearance.saved == mode && c.j.scheduledDate == scheduled && c.j.status == "等待排程")
+        precondition((try! Data(contentsOf:queueFile)) == beforeTheme)
+    }
+    UserDefaults.standard.set(previousTheme,forKey:RelayAppearance.key)
     RunLoop.main.run(until:Date().addingTimeInterval(1.0))
     precondition(c.j.status == "等待額度" && c.j.current == 0 && c.j.until[0].timeIntervalSince1970 == 2100000005)
     c.pause()
@@ -285,5 +296,5 @@ import SQLite3
  }
 }
 EOF
-swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Language.swift Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Language.swift Appearance.swift Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
 "$work/check" "$work"
