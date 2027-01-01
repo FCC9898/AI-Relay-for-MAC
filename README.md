@@ -1,6 +1,6 @@
-# AI Relay 1.12.0
+# AI Relay 1.13.0
 
-**English** · [繁體中文](README.zh-TW.md)
+**English** · [繁體中文](README.zh-TW.md) · [1.13.0 resource benchmark report (Traditional Chinese)](RESOURCE-1.13.0.md)
 
 AI Relay is a macOS app for scheduling work in existing Codex and Antigravity conversations. You can give each chat its own resume instruction, choose when to run it, and track progress in one window. Tasks that share a project folder run in sequence.
 
@@ -58,11 +58,17 @@ The sidecar runs with your local user permissions. It watches `~/Library/Applica
 
 Disable the automation to stop accepting new deliveries. Stop work already in progress from the original chat. See [Google’s sidecar documentation](https://antigravity.google/docs/sidecars/) for more details.
 
+## Power mode and scheduling
+
+Choose **Performance**, **Balanced** or **Saver** below Appearance. Performance requests zero timer tolerance. Balanced lets macOS coalesce timer events. Saver also permits sleep while waiting for quota, scheduled time, database recovery, a project or a thread lock. Checks resume after wake. A sleeping Mac cannot run the 30-second checks. Upgrades keep the old sleep preference by choosing Saver if sleep was enabled, otherwise Balanced.
+
+A shared timer groups due jobs. Background monitoring reuses SQLite connections within one batch. Pausing or editing a job invalidates pending reads. Wake results arrive on helper exit with a 25-second timeout. Sidebar scans skip content groups to the right and can fall back to a full scan. The 30-second wake interval and delivery checks remain in place.
+
 ## Waiting to wake
 
-### Antigravity sidebar recovery in 1.12.0
+### Antigravity sidebar recovery in 1.13.0
 
-This update requires **AI Relay Wake 1.0.4**. If you already have an older helper, run `bash BuildWake.sh` before `bash build.sh`, install both apps together, and select **Check wake access**. Keep Antigravity open in one window with the Mac unlocked.
+This update requires **AI Relay Wake 1.1.0**. If you already have an older helper, run `bash BuildWake.sh` before `bash build.sh`, install both apps together, and select **Check wake access**. Keep Antigravity open in one window with the Mac unlocked.
 
 The helper can reopen the sidebar, expand the matching project, and select the original conversation. If the sidebar button has no effect, the helper checks that the sidebar is still closed before trying ⌘B. Each retry reuses the existing delivery ID.
 
@@ -79,7 +85,7 @@ When Codex has a matching queued message or Antigravity has accepted a request t
 - **Codex** opens a ChatGPT conversation link using the original thread ID.
 - **Antigravity** needs macOS Accessibility access to select the conversation. Use **Check wake access** and follow the prompt under **System Settings → Privacy & Security**. AI Relay checks which controls actually occupy each row’s position before opening the sidebar or selecting a chat. If two complete scans of a single Antigravity window cannot confirm an open list, it can send ⌘B directly to Antigravity and check for the unique chat again. Keep the default shortcut enabled. Wake attempts never submit a message. If multiple chats have the same title, AI Relay skips selection and explains why.
 
-AI Relay Wake 1.0.4 checks the sidebar control and aligned rows. When Accessibility returns a separate text element, the helper checks that the row stays in place across two scans. Expanding a project or selecting a conversation can bring Antigravity forward and briefly move the pointer. Moving the pointer away cancels that click. In `wake.log`, `pointer=posted` records a click attempt. Only conversation history confirms execution.
+AI Relay Wake 1.1.0 checks the sidebar control and aligned rows. When Accessibility returns a separate text element, the helper checks that the row stays in place across two scans. Expanding a project or selecting a conversation can bring Antigravity forward and briefly move the pointer. Moving the pointer away cancels that click. In `wake.log`, `pointer=posted` records a click attempt. Only conversation history confirms execution.
 
 **Running on desktop** means AI Relay detected an active turn in the original chat. **Pause wake attempts** stops further attempts to open the chat. A queued instruction can still run.
 

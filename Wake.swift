@@ -258,6 +258,7 @@ enum DesktopWake {
         var selectionDispatched = false
         var layoutTarget:AXUIElement?
         var pass = 0
+        var fullScan = false
         var actionable = [AXUIElement:(CGRect,CGRect)]()
         var lastFailure = "暫時無法定位原串，30 秒後重試，不重送指令"
         func scan()->Candidate<AXUIElement> {
@@ -266,7 +267,7 @@ enum DesktopWake {
             layoutTarget = nil
             var layout = [String:CGRect](), candidates = Set<AXUIElement>()
             var forbidden = Set<AXUIElement>()
-            var confirmed = 0
+            var confirmed = 0, skipped = 0
             pass += 1
             let start = ProcessInfo.processInfo.systemUptime
             var raw = Set<String>(), rows = Set<String>(), positions = [String]()
@@ -302,7 +303,7 @@ enum DesktopWake {
             var visible = false, blocked = false, web = false, buttons = 0
             defer {
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime-start)*1000)
-                trace.add("scan=\(pass) ms=\(elapsed) windows=\(windows) nodes=\(count) repeats=\(walk.repeats) depth=\(walk.maxDepth) roles=\(roles.joined(separator:",")) failure=\(failure) blocked=\(blocked) panels=\(panels) menus=\(menus) web=\(web) buttons=\(buttons) titleHits=\(raw.count) sidebarRows=\(rows.count) hidden=\(hidden) hiddenRows=\(hiddenRows) uncertain=\(uncertain) confirmedColumn=\(confirmed) exact=\(candidates.count) marker=\(sidebarMarker) matches=\(matches.count) controls=\(controls.keys.sorted()) misses=\(misses) attempted=\(attempted) action=\(pending.map(String.init) ?? "none") offsets=\(positions)")
+                trace.add("scan=\(pass) ms=\(elapsed) windows=\(windows) nodes=\(count) skipped=\(skipped) repeats=\(walk.repeats) depth=\(walk.maxDepth) roles=\(roles.joined(separator:",")) failure=\(failure) blocked=\(blocked) panels=\(panels) menus=\(menus) web=\(web) buttons=\(buttons) titleHits=\(raw.count) sidebarRows=\(rows.count) hidden=\(hidden) hiddenRows=\(hiddenRows) uncertain=\(uncertain) confirmedColumn=\(confirmed) exact=\(candidates.count) marker=\(sidebarMarker) matches=\(matches.count) controls=\(controls.keys.sorted()) misses=\(misses) attempted=\(attempted) action=\(pending.map(String.init) ?? "none") offsets=\(positions)")
             }
             let limit = min(deadline,ProcessInfo.processInfo.systemUptime+3)
             let keys = ["AXRole","AXTitle","AXDescription","AXValue","AXHelp","AXExpanded","AXChildren","AXPosition","AXSize","AXModal"] as CFArray
@@ -326,6 +327,21 @@ enum DesktopWake {
                     if AXValueGetValue(v[7] as! AXValue,.cgPoint,&pt), AXValueGetValue(v[8] as! AXValue,.cgSize,&sz) {
                         if role == "AXWindow" {windowOrigin = pt;bounds = CGRect(origin:pt,size:sz)}
                         geometry[node] = (pt,sz)
+                    }
+                }
+                // Ignore only fully right-hand content containers. Never
+                // prune a window, toolbar, dialog, sidebar row or unknown frame.
+                if !fullScan,web,windows == 1,row == nil,!bounds.isEmpty,
+                   ["AXGroup","AXScrollArea","AXList"].contains(role),
+                   CFGetTypeID(v[7] as CFTypeRef) == AXValueGetTypeID(),
+                   CFGetTypeID(v[8] as CFTypeRef) == AXValueGetTypeID() {
+                    var pt = CGPoint.zero,sz = CGSize.zero
+                    if AXValueGetValue(v[7] as! AXValue,.cgPoint,&pt),
+                       AXValueGetValue(v[8] as! AXValue,.cgSize,&sz),
+                       pt.x >= bounds.minX+112,sz.width > 0,sz.height > 0,
+                       bounds.contains(CGRect(origin:pt,size:sz)) {
+                        skipped += 1
+                        return
                     }
                 }
                 if role == "AXWebArea" {web = true}
@@ -446,6 +462,7 @@ enum DesktopWake {
                 pending = -1
                 return .reveal(app)
             }
+            if skipped > 0 {fullScan = true}
             if !attempted && !visible {lastFailure = "無法確認側欄狀態，30 秒後重試，不重送指令"}
             return .missing
         }

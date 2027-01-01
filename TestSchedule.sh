@@ -143,6 +143,25 @@ import SQLite3
     try! id.write(to:storage.appendingPathComponent("thread"),atomically:true,encoding:.utf8)
     j.schedule(Date())
     c.j = try! JSONDecoder().decode(Job.self,from:JSONEncoder().encode(j))
+    let secondID = UUID().uuidString
+    sql(".codex/state_5.sqlite","INSERT INTO threads VALUES ('\(secondID)','other','other','\(storage.path)',0,0,'vscode')")
+    sql(turns,"INSERT INTO thread_turns VALUES ('\(secondID)','b','inProgress','',1)")
+    var parallel = j
+    parallel.id = UUID().uuidString
+    parallel.origin = try! DesktopHistory().list(0,id:secondID).first!
+    parallel.codexID = secondID
+    parallel.until[0] = .distantPast
+    let otherMonitor = Controller(board,parallel)
+    board.items.append(otherMonitor)
+    c.j.until[0] = .distantPast
+    c.arm()
+    RunLoop.main.run(until:Date().addingTimeInterval(1))
+    precondition(otherMonitor.j.until[0] > Date() && c.j.until[0] > Date())
+    otherMonitor.pause()
+    board.remove(otherMonitor)
+    sql(".codex/state_5.sqlite","DELETE FROM threads WHERE id='\(secondID)'")
+    sql(turns,"DELETE FROM thread_turns WHERE thread_id='\(secondID)'")
+    print("PASS: simultaneous background checks share a scheduler")
     c.tick()
     precondition(c.j.status == "預約監看" && c.j.rounds == 0)
     sql(turns,"UPDATE thread_turns SET status='completed'")

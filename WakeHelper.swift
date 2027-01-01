@@ -68,16 +68,39 @@ enum WakeClient {
         }
         NSWorkspace.shared.openApplication(at:helper,configuration:config){app,error in
             guard let app else {done(error?.localizedDescription ?? "找不到 AI Relay Wake");return}
-            DispatchQueue.global(qos:.utility).async {
-                let deadline = ProcessInfo.processInfo.systemUptime+25
-                while !app.isTerminated && !fm.fileExists(atPath:file.path) && ProcessInfo.processInfo.systemUptime < deadline {
-                    Thread.sleep(forTimeInterval:0.2)
-                }
-                let message = try? String(contentsOf:file,encoding:.utf8)
-                try? fm.removeItem(at:file)
-                DispatchQueue.main.async {done(message ?? "暫時無法定位原串，30 秒後重試，不重送指令")}
+            DispatchQueue.main.async {
+                WakeCompletion(file,done).start(app)
             }
         }
+    }
+}
+/// The helper atomically publishes its result before exiting. Observe exit,
+/// including the race where it finished before Launch Services replied.
+private final class WakeCompletion {
+    let file:URL
+    var callback:((String)->Void)?
+    var observation:NSKeyValueObservation?
+    var observedApp:NSRunningApplication?
+    var timeout:Timer?
+    init(_ file:URL,_ done:@escaping(String)->Void){self.file=file;callback=done}
+    func start(_ app:NSRunningApplication){
+        observedApp = app
+        observation = app.observe(\.isTerminated,options:[.initial,.new]) { [weak self] app,_ in
+            if app.isTerminated {DispatchQueue.main.async { [weak self] in self?.finish() }}
+        }
+        let timer = Timer(timeInterval:25,repeats:false){ [self] _ in finish() }
+        timeout = timer
+        RunLoop.main.add(timer,forMode:.common)
+        if fm.fileExists(atPath:file.path) {finish()}
+    }
+    func finish(){
+        guard let done = callback else {return}
+        callback = nil
+        observation?.invalidate();observation=nil;observedApp=nil
+        timeout?.invalidate();timeout=nil
+        let message = try? String(contentsOf:file,encoding:.utf8)
+        try? fm.removeItem(at:file)
+        done(message ?? "暫時無法定位原串，30 秒後重試，不重送指令")
     }
 }
 #endif

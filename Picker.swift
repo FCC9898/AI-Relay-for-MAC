@@ -25,6 +25,7 @@ struct ThreadPicker:View {
     @LocalState<InstructionStore?> private var instructions = nil
     @LocalState<[String:String]> private var drafts = [:]
     @LocalState<String> private var instructionError = ""
+    @LocalState<UUID> private var loadID = UUID()
     let history = DesktopHistory()
     func text(for thread:DesktopThread)->String {
         drafts[thread.instructionKey] ?? instructions?.saved[thread.instructionKey] ?? ""
@@ -159,8 +160,16 @@ struct ThreadPicker:View {
     }
     func reload(){
         issue = ""; selected = nil; rows = []; excerpt = ""; path = ""
-        do {rows = try history.list(provider)} catch {
-            issue = tr("無法讀取 ")+names[provider]+tr(" 對話索引。請開啟 ")+names[provider]+tr(" 後重新整理。\n")+error.localizedDescription
+        let token = UUID(), index = provider
+        loadID = token
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result {try DesktopHistory().list(index)}
+            DispatchQueue.main.async {
+                guard token == loadID,index == provider else {return}
+                do {rows = try result.get()} catch {
+                    issue = tr("無法讀取 ")+names[index]+tr(" 對話索引。請開啟 ")+names[index]+tr(" 後重新整理。\n")+error.localizedDescription
+                }
+            }
         }
     }
     func choose(_ t:DesktopThread){

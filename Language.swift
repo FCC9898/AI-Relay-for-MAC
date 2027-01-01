@@ -85,6 +85,7 @@ enum UIStrings {
         "接管既有對話": "Use existing chat",
         "新任務": "New task",
         "任務與排程 · ": "Tasks & schedules · ",
+        "電源模式":"Power mode", "效能":"Performance", "平衡":"Balanced", "節能":"Saver",
         "等額度時允許睡眠": "Allow sleep while waiting for quota",
         "關閉視窗後繼續執行。退出 App 會停止排程。": "Closing the window keeps schedules running. Quitting the app stops them.",
         "顯示本機紀錄": "Show local records",

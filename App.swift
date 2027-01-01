@@ -9,10 +9,71 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     @Published var items:[Controller] = []
     @Published var selected = ""
     @Published var error = ""
-    @Published var allowSleep = UserDefaults.standard.bool(forKey:"allowSleep") {
+    enum Power:Int,CaseIterable {
+        case performance, balanced, saver
+        var label:String {tr(["效能","平衡","節能"][rawValue])}
+        static var saved:Power {
+            let d = UserDefaults.standard
+            if let n = d.object(forKey:"relayPower") as? Int, let setting = Power(rawValue:n) {return setting}
+            return d.bool(forKey:"allowSleep") ? .saver : .balanced
+        }
+    }
+    @Published var power = Power.saved {
         didSet {
-            UserDefaults.standard.set(allowSleep,forKey:"allowSleep")
+            UserDefaults.standard.set(power.rawValue,forKey:"relayPower")
+            UserDefaults.standard.set(power == .saver,forKey:"allowSleep")
             for c in items {c.updateActivity()}
+            timer?.invalidate()
+            schedule()
+        }
+    }
+    private var timer:Timer?
+    private var dispatching = false
+    private static let reads = DispatchQueue(label:"relay.monitor",qos:.utility)
+    func schedule(){
+        guard !dispatching else {return}
+        guard owns,let date = items.compactMap({$0.deadline}).min() else {
+            timer?.invalidate();timer = nil
+            return
+        }
+        if let timer,timer.isValid,timer.fireDate <= date {return}
+        timer?.invalidate()
+        let delay = max(0.25,date.timeIntervalSinceNow)
+        let next = Timer(timeInterval:delay,repeats:false){[weak self] _ in
+            Task { @MainActor in self?.fireDue() }
+        }
+        next.tolerance = power == .performance ? 0 : min(2,delay*0.01)
+        timer = next
+        RunLoop.main.add(next,forMode:.common)
+    }
+    private func fireDue(){
+        dispatching = true
+        let now = Date()
+        var requests = [(String,UUID,Job)]()
+        for c in items {
+            guard let date = c.deadline,date <= now else {continue}
+            if c.j.origin != nil && (c.j.desktopSent != nil || c.j.watching == true) {
+                let key = UUID()
+                c.readToken = key
+                requests.append((c.j.id,key,c.j))
+            } else {c.tick()}
+        }
+        dispatching = false
+        schedule()
+        guard !requests.isEmpty else {return}
+        Self.reads.async { [weak self,requests] in
+            let history = DesktopHistory(batch:HistoryBatch())
+            for (id,key,job) in requests {
+                let sample = MonitorSample(job,history)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,let c = self.items.first(where:{$0.j.id == id}),c.readToken == key else {return}
+                    c.readToken = nil
+                    defer {self.schedule()}
+                    guard self.owns,let due = c.deadline,due <= Date() else {return}
+                    if job.desktopSent != nil {c.inspectDesktop(sample:sample)}
+                    else {c.watch(sample:sample)}
+                }
+            }
         }
     }
     var current:Controller? {items.first{$0.j.id == selected} ?? items.first}
@@ -58,7 +119,9 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             selected = items[0].j.id
             owns = true
             try persist()
-            for c in items {c.updateActivity();c.arm()}
+            for c in items {c.updateActivity()}
+            timer?.invalidate()
+            schedule()
         } catch {owns = false;self.error = "無法載入排程："+error.localizedDescription}
     }
     deinit {if lock >= 0 {close(lock)}}
@@ -110,14 +173,45 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     }
 }
 
+// Immutable, single-poll results. A pause or edit invalidates the read token.
+struct MonitorSample {
+    let live:Result<DesktopThread,Error>
+    var quota:Result<Bool,Error>?
+    var context:Result<String,Error>?
+    var received:Result<Bool,Error>?
+    var queue:Result<[String],Error>?
+    var replied:Result<Bool,Error>?
+    init(_ job:Job,_ h:DesktopHistory){
+        guard let source = job.origin else {live = .failure(HistoryError("找不到原對話，請重新選取。"));return}
+        live = Result {try h.current(source)}
+        guard case let .success(t) = live else {return}
+        if job.desktopSent == nil {
+            guard !t.busy,t.turnKey == source.turnKey,t.path == source.path else {return}
+            quota = Result {try h.quotaStopped(t)}
+            if t.provider == 1,case .success(true) = quota {context = Result {try h.context(t)}}
+        } else if source.provider == 0 {
+            received = Result {try h.received(source.id,message:job.desktopPrompt)}
+            if t.turnKey == source.turnKey || (try? received?.get()) != true {
+                queue = Result {try h.queueIDs(source.id)}
+            }
+        } else if t.turnKey != source.turnKey {
+            received = Result {try h.agyReceived(t,message:job.desktopPrompt)}
+            if !t.busy,case .success(true) = received {
+                quota = Result {try h.quotaStopped(t)}
+                if case .success(false) = quota {replied = Result {try h.agyReplied(t)}}
+            }
+        }
+    }
+}
+
 @MainActor final class Controller:ObservableObject {
-    @Published var j = Job()
+    @Published var j = Job() {didSet {if readToken != nil {arm()}}}
     @Published var error = ""
-    private var timer:Timer?
+    fileprivate var readToken:UUID?
     private var probe:UUID?
     weak var board:Board?
     var owns:Bool {board?.owns == true}
-    var allowSleep:Bool {board?.allowSleep == true}
+    var allowSleep:Bool {board?.power == .saver}
     init(_ board:Board,_ job:Job){self.board = board;self.j = job}
     func updateActivity(){
         let awake = j.active && !(allowSleep && ["等待資料庫恢復","等待額度","等待排程","等待原串解鎖","等待專案"].contains(j.status))
@@ -127,16 +221,13 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             ProcessInfo.processInfo.endActivity(a); activity = nil
         }
     }
+    fileprivate var deadline:Date? {
+        guard owns,readToken == nil,probe == nil,runner == nil,j.active,j.status != "執行中" else {return nil}
+        return j.until[j.current]
+    }
     func arm(){
-        timer?.invalidate();timer = nil
-        guard owns,probe == nil,runner == nil,j.active,j.status != "執行中" else {return}
-        let delay = max(0.25,j.until[j.current].timeIntervalSinceNow)
-        let t = Timer(timeInterval:delay,repeats:false){ [weak self] _ in
-            Task { @MainActor in self?.tick() }
-        }
-        t.tolerance = min(2,delay*0.01)
-        timer = t
-        RunLoop.main.add(t,forMode:.common)
+        readToken = nil
+        board?.schedule()
     }
     @Published var stopping = false
     var runner:Runner?
@@ -176,10 +267,10 @@ let queueFile = storage.appendingPathComponent("jobs.json")
     }
     // Only the reserved turn can trigger a handoff. A new instruction, normal
     // finish, cancellation or unrelated error must not start another agent.
-    func watch(_ history:DesktopHistory = DesktopHistory()){
+    func watch(_ history:DesktopHistory = DesktopHistory(), sample:MonitorSample? = nil){
         guard let source = j.origin, j.watching == true, j.active else {return}
         do {
-            let live = try history.current(source)
+            let live = try sample?.live.get() ?? history.current(source)
             let recovering = j.status == "等待資料庫恢復"
             if recovering {j.reason = nil; j.status = "預約監看"}
             guard let key = source.turnKey, live.turnKey == key, live.path == source.path else {
@@ -192,11 +283,11 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                 if recovering {save()} else {arm()}
                 return
             }
-            guard try history.quotaStopped(live) else {
+            guard try sample?.quota?.get() ?? history.quotaStopped(live) else {
                 j.watching = false; j.status = "預約結束"
                 j.record("原工作已停止，未偵測到額度錯誤，不再執行。");save();return
             }
-            if live.provider == 1 {j.goal = try history.context(live)}
+            if live.provider == 1 {j.goal = try sample?.context?.get() ?? history.context(live)}
             j.origin = live; j.watching = false; j.watchErrors = nil
             j.record("原對話因額度受限而停止，開始確認恢復時間。")
             j.schedule(Date())
@@ -243,7 +334,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             }
         }
     }
-    func inspectAntigravity(_ history:DesktopHistory,source:DesktopThread,sent:Date) {
+    func inspectAntigravity(_ history:DesktopHistory,source:DesktopThread,sent:Date,sample:MonitorSample? = nil) {
         let now = Date(), age = Date().timeIntervalSince(sent), previous = j.status
         let remote = storage.appendingPathComponent("Antigravity")
         let receipt = j.deliveryID.flatMap{try? String(contentsOf:remote.appendingPathComponent($0),encoding:.utf8)}
@@ -257,14 +348,14 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             return
         }
         do {
-            let live = try history.current(source)
-            if live.turnKey != source.turnKey,try history.agyReceived(live,message:j.desktopPrompt) {
+            let live = try sample?.live.get() ?? history.current(source)
+            if live.turnKey != source.turnKey,try sample?.received?.get() ?? history.agyReceived(live,message:j.desktopPrompt) {
                 if live.busy {
                     j.status = "桌面執行中";j.reason = "已確認原串收到訊息。請在 Antigravity 查看進度。"
-                } else if try history.quotaStopped(live) {
+                } else if try sample?.quota?.get() ?? history.quotaStopped(live) {
                     j.origin = live;j.desktopSent = nil;j.status = "等待額度"
                     j.until[1] = now.addingTimeInterval(300);j.reason = "原串額度耗盡，稍後重新查詢。"
-                } else if try history.agyReplied(live) {
+                } else if try sample?.replied?.get() ?? history.agyReplied(live) {
                     j.origin = live;j.desktopSent = nil;j.status = "桌面回合結束"
                     j.reason = "已確認 Antigravity 原對話出現新回覆。"
                 } else if age > 90 {
@@ -287,14 +378,14 @@ let queueFile = storage.appendingPathComponent("jobs.json")
         if j.desktopSent != nil {j.until[1] = now.addingTimeInterval(age < 60 ? 3 : 20)}
         if previous != j.status {j.record(j.status);save()} else {arm()}
     }
-    func inspectDesktop(_ history:DesktopHistory = DesktopHistory()){
+    func inspectDesktop(_ history:DesktopHistory = DesktopHistory(), sample:MonitorSample? = nil){
         guard let source = j.origin,let sent = j.desktopSent else {return}
         let now = Date()
-        if source.provider == 1 {inspectAntigravity(history,source:source,sent:sent);return}
+        if source.provider == 1 {inspectAntigravity(history,source:source,sent:sent,sample:sample);return}
         let previous = j.status
         do {
-            let live = try history.current(source)
-            let received = try history.received(source.id,message:j.desktopPrompt)
+            let live = try sample?.live.get() ?? history.current(source)
+            let received = try sample?.received?.get() ?? history.received(source.id,message:j.desktopPrompt)
             if live.turnKey != source.turnKey && received {
                 if live.busy {
                     j.status = "桌面執行中"
@@ -312,7 +403,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
                     }
                 }
             } else {
-                let ids = try history.queueIDs(source.id)
+                let ids = try sample?.queue?.get() ?? history.queueIDs(source.id)
                 if !ids.isEmpty {
                     let receipt = "Queued message "+ids[0]+" for thread "+source.id
                     guard ids.count == 1,UUID(uuidString:ids[0]) != nil,j.last.localizedCaseInsensitiveContains(receipt),
@@ -505,7 +596,11 @@ struct Desk:View {
                         ForEach(RelayAppearance.allCases,id:\.self) { mode in Text(mode.title).tag(mode) }
                     }.pickerStyle(.segmented).labelsHidden()
                 }
-                Toggle(tr("等額度時允許睡眠"),isOn:$board.allowSleep).toggleStyle(.checkbox)
+                Label(tr("電源模式"),systemImage:"bolt").font(.caption.bold())
+                Picker(tr("電源模式"),selection:$board.power){
+                    ForEach(Board.Power.allCases,id:\.self){mode in Text(mode.label).tag(mode)}
+                }.pickerStyle(.segmented).labelsHidden()
+                if board.power == .saver {Text(tr("等額度時允許睡眠")).font(.caption)}
                 Text(tr("關閉視窗後繼續執行。退出 App 會停止排程。")).font(.caption).foregroundStyle(.secondary)
                 Button(tr("顯示本機紀錄")){NSWorkspace.shared.open(storage)}.buttonStyle(.link)
             }.padding(18).frame(width:290).background(RelaySky(sidebar:true))
@@ -639,7 +734,7 @@ struct JobDetail:View {
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(rearm),name:NSWorkspace.didWakeNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(rearm),name:.NSSystemClockDidChange,object:nil)
     }
-    @objc func rearm(){for c in board.items {c.arm()}}
+    @objc func rearm(){for c in board.items {c.readToken = nil};board.schedule()}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {window.makeKeyAndOrderFront(nil);return true}
     func applicationWillTerminate(_ notification:Notification){
         board.shutdown()

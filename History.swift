@@ -84,15 +84,39 @@ struct DesktopThread:Identifiable, Codable {
     var kind:String {provider == 0 ? "Codex 原串續寫" : "Antigravity 文字接力"}
 }
 
+// One serial background pass owns these connections. Never retain them
+// across polls or use them for the final pre-send validation.
+final class HistoryBatch {
+    private var readers = [String:Reader]()
+    private var latest = [String:DesktopThread]()
+    fileprivate func reader(_ path:String) throws -> Reader {
+        if let db = readers[path] {return db}
+        let db = try Reader(path)
+        readers[path] = db
+        return db
+    }
+    func current(_ t:DesktopThread,load:() throws -> DesktopThread) rethrows -> DesktopThread {
+        let key = String(t.provider)+":"+t.id
+        if let cached = latest[key] {return cached}
+        let value = try load()
+        latest[key] = value
+        return value
+    }
+}
+
 struct DesktopHistory {
     var root = home
+    var batch:HistoryBatch? = nil
+    private func openReader(_ path:String) throws -> Reader {
+        try batch?.reader(path) ?? Reader(path)
+    }
     func list(_ provider:Int, id:String? = nil) throws -> [DesktopThread] {
         #if WAKE_HELPER
         guard provider == 1 else {return []}
         #else
         if provider == 0 {
-            let db = try Reader(root+"/.codex/state_5.sqlite")
-            let history = try Reader(root+"/.codex/thread_history_1.sqlite")
+            let db = try openReader(root+"/.codex/state_5.sqlite")
+            let history = try openReader(root+"/.codex/thread_history_1.sqlite")
             let filter = id == nil ? "" : " AND id=?"
             let rows = try db.rows("""
             SELECT id,coalesce(nullif(name,''),title),cwd,updated_at FROM threads
@@ -108,7 +132,7 @@ struct DesktopHistory {
             }
         }
         #endif
-        let db = try Reader(root+"/.gemini/antigravity/conversation_summaries.db")
+        let db = try openReader(root+"/.gemini/antigravity/conversation_summaries.db")
         let filter = id == nil ? "" : " AND conversation_id=?"
         return try db.rows("""
         SELECT conversation_id,title,workspace_uris,strftime('%s',last_modified_time),last_modified_time,status,not_fully_idle,step_count,last_user_input_step_index
@@ -121,6 +145,10 @@ struct DesktopHistory {
         }
     }
     func current(_ t:DesktopThread) throws -> DesktopThread {
+        if let batch {return try batch.current(t){try fetch(t)}}
+        return try fetch(t)
+    }
+    private func fetch(_ t:DesktopThread) throws -> DesktopThread {
         guard let live = try list(t.provider,id:t.id).first else {throw HistoryError("找不到原對話，請重新選取。")}
         return live
     }
@@ -132,7 +160,7 @@ struct DesktopHistory {
     func quotaStopped(_ t:DesktopThread) throws -> Bool {
         if t.provider == 0 {return t.quota}
         guard UUID(uuidString:t.id) != nil else {throw HistoryError("對話 ID 無效")}
-        let steps = try Reader(root+"/.gemini/antigravity/conversations/"+t.id+".db")
+        let steps = try openReader(root+"/.gemini/antigravity/conversations/"+t.id+".db")
         // Only inspect the terminal error event. Text in the chat is never a trigger.
         let row = try steps.rows("""
         SELECT idx, step_type, CASE WHEN step_type=17 THEN
@@ -149,7 +177,7 @@ struct DesktopHistory {
     func context(_ t:DesktopThread) throws -> String {
         var messages = [(Bool,String)]()
         if t.provider == 0 {
-            let db = try Reader(root+"/.codex/thread_history_1.sqlite")
+            let db = try openReader(root+"/.codex/thread_history_1.sqlite")
             let rows = try db.rows("""
             SELECT item_type,item_json FROM thread_items WHERE thread_id=? AND
             (item_type='userMessage' OR (item_type='agentMessage' AND json_extract(item_json,'$.phase') IS NOT 'commentary'))
@@ -163,7 +191,7 @@ struct DesktopHistory {
                 } else {messages.append((false,obj["text"] as? String ?? ""))}
             }
         } else {
-            let db = try Reader(root+"/.gemini/antigravity/conversation_summaries.db")
+            let db = try openReader(root+"/.gemini/antigravity/conversation_summaries.db")
             let chunks = try db.rows("""
             SELECT user_body,user_step_byte_offsets,agent_body,agent_step_byte_offsets
             FROM conversations_fts WHERE conversation_id=? ORDER BY cast(chunk_index as integer) DESC LIMIT 5
@@ -198,17 +226,17 @@ struct DesktopHistory {
 
 extension DesktopHistory {
     func queueIDs(_ id:String) throws -> [String] {
-        let db = try Reader(root+"/.codex/queue_1.sqlite")
+        let db = try openReader(root+"/.codex/queue_1.sqlite")
         return try db.rows("SELECT id FROM queued_items WHERE thread_id=?",id).compactMap{$0.first}
     }
     func queued(_ id:String) throws -> Int {
-        let db = try Reader(root+"/.codex/queue_1.sqlite")
+        let db = try openReader(root+"/.codex/queue_1.sqlite")
         let result = try db.rows("SELECT count(*) FROM queued_items WHERE thread_id=?",id)
         guard let value = result.first?.first.flatMap(Int.init) else {throw HistoryError("無法確認原串佇列")}
         return value
     }
     func received(_ id:String, message:String) throws -> Bool {
-        let h = try Reader(root+"/.codex/thread_history_1.sqlite")
+        let h = try openReader(root+"/.codex/thread_history_1.sqlite")
         let rows = try h.rows("""
         SELECT item_json FROM thread_items WHERE thread_id=? AND item_type='userMessage'
         ORDER BY rollout_ordinal DESC LIMIT 1
@@ -223,7 +251,7 @@ extension DesktopHistory {
 extension DesktopHistory {
     func agyReceived(_ thread:DesktopThread,message:String) throws -> Bool {
         guard let step = thread.turnKey.flatMap(Int.init) else {return false}
-        let db = try Reader(root+"/.gemini/antigravity/conversation_summaries.db")
+        let db = try openReader(root+"/.gemini/antigravity/conversation_summaries.db")
         let rows = try db.rows("""
         SELECT user_body,user_step_byte_offsets FROM conversations_fts
         WHERE conversation_id=? AND length(user_body)>0 ORDER BY cast(chunk_index as integer) DESC LIMIT 2
@@ -242,7 +270,7 @@ extension DesktopHistory {
     }
     func agyReplied(_ thread:DesktopThread) throws -> Bool {
         guard let step = thread.turnKey.flatMap(Int.init) else {return false}
-        let db = try Reader(root+"/.gemini/antigravity/conversation_summaries.db")
+        let db = try openReader(root+"/.gemini/antigravity/conversation_summaries.db")
         let rows = try db.rows("SELECT agent_step_byte_offsets FROM conversations_fts WHERE conversation_id=? ORDER BY cast(chunk_index as integer) DESC LIMIT 2",thread.id)
         return rows.contains { row in
             let marks = try? JSONDecoder().decode([[Int]].self,from:Data(row[0].utf8))

@@ -31,6 +31,14 @@ let storage=URL(fileURLWithPath:CommandLine.arguments[1])
     web.setAccessibilityElement(true)
     web.setAccessibilityRole(NSAccessibility.Role(rawValue:"AXWebArea"))
     panel.addSubview(web)
+    let content=NSView(frame:NSRect(x:370,y:0,width:240,height:400))
+    content.setAccessibilityElement(true)
+    content.setAccessibilityRole(.group)
+    web.addSubview(content)
+    for i in 0..<1200 {
+        let label=NSTextField(labelWithString:"content "+String(i))
+        content.addSubview(label)
+    }
     for (i,t) in chats.enumerated() {
         let b=NSButton(frame:NSRect(x:28,y:310-i*46,width:311,height:31))
         b.title=t.title;b.target=fixture;b.action=#selector(pressed(_:))
@@ -61,5 +69,6 @@ let storage=URL(fileURLWithPath:CommandLine.arguments[1])
 SWIFT
 swiftc -module-cache-path /tmp/relay-swift-cache "$work/Wake.swift" "$work/Fixture.swift" -o "$work/test"
 "$work/test" "$work" || { cat "$work/wake.log"; exit 1; }
+grep 'scan=' "$work/wake.log" | cut -c 1-100
 grep -q 'evidence=stableColumn ax=' "$work/wake.log"
 echo 'PASS: stable column after expansion, one row selected'
