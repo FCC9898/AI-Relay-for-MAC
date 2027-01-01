@@ -216,8 +216,92 @@ import SQLite3
     print("PASS: 30-second database retry before and after delivery")
     sql(".codex/queue_1.sqlite","INSERT INTO queued_items VALUES ('\(id)','\(id)')")
     c.inspectDesktop()
+    precondition(DesktopWake.revealRank("Show Sidebar",expanded:nil,project:"Demo") == 0)
+    precondition(DesktopWake.revealRank("Toggle Sidebar",expanded:nil,project:"Demo") == nil)
+    precondition(DesktopWake.revealRank("展開對話列表",expanded:true,project:"Demo") == nil)
+    precondition(DesktopWake.revealRank("Demo",expanded:false,project:"Demo") == 2)
+    precondition(DesktopWake.revealRank("Demo",expanded:nil,project:"Demo") == nil)
+    var graph = DesktopWake.Walk<Int>(limit:104)
+    precondition(graph.enqueue(0,depth:0,row:nil))
+    var order = [Int]()
+    while let (node,depth,_) = graph.next() {
+        order.append(node)
+        if node < 100 {precondition(graph.enqueue(node+1,depth:depth+1,row:nil))}
+        if node == 0 {precondition(graph.enqueue(101,depth:1,row:nil))}
+        precondition(graph.enqueue(0,depth:depth+1,row:nil))
+    }
+    precondition(order.prefix(3).elementsEqual([0,1,101]) && order.count == 102 && graph.repeats == 102 && graph.maxDepth == 100)
+    precondition(graph.enqueue(102,depth:1,row:nil) && graph.enqueue(103,depth:1,row:nil) && !graph.enqueue(104,depth:1,row:nil))
+    print("PASS: cyclic AX graph, 100 levels, sidebar sibling visited first, bounded queue")
+    let frame = CGRect(x:28,y:267,width:311,height:31)
+    let viewport = CGRect(x:0,y:0,width:1000,height:700)
+    func visibility(_ hits:[Bool?])->DesktopWake.Exposure {
+        var samples = hits
+        return DesktopWake.exposure(frame:frame,window:viewport,hidden:false){_ in samples.removeFirst()}
+    }
+    precondition(visibility([false,false]) == .hidden && visibility([false,true]) == .shown)
+    precondition(visibility([nil,false]) == .unknown && visibility([true]) == .shown)
+    precondition(DesktopWake.exposure(frame:frame,window:viewport,hidden:true){_ in fatalError()} == .hidden)
+    precondition(DesktopWake.exposure(frame:frame.offsetBy(dx:-500,dy:0),window:viewport,hidden:false){_ in fatalError()} == .hidden)
+    print("PASS: hidden, occluded, clipped, visible and uncertain sidebar hit tests")
+    let observed = Dictionary(uniqueKeysWithValues:[267,374,407,440].map{(String($0),CGRect(x:28,y:$0,width:311,height:31))})
+    precondition(DesktopWake.column(observed,window:viewport,header:true).count == 4)
+    precondition(DesktopWake.column(observed,window:viewport,header:false).isEmpty)
+    precondition(DesktopWake.column(observed.mapValues{_ in frame},window:viewport,header:true).isEmpty)
+    precondition(DesktopWake.column(observed.mapValues{$0.offsetBy(dx:500,dy:0)},window:viewport,header:true).isEmpty)
+    print("PASS: Electron container hits, collapsed marker, overlapping and content rows")
+    let windowOrigin = CGPoint(x:-1500,y:42)
+    func row(_ x:Int,_ y:Int,_ w:Int = 240)->Bool {
+        DesktopWake.sidebarRow(window:windowOrigin,position:CGPoint(x:x-1500,y:y+42),size:CGSize(width:w,height:30))
+    }
+    precondition(row(12,180) && !row(15,11) && !row(320,190) && !row(5,90,24))
+    print("PASS: distinguish chat row from active tab, header and compact icon on secondary screen")
+    for flags in 0..<128 {
+        let permitted = DesktopWake.canToggle(complete:flags & 1 == 0, windows:flags & 2 == 0 ? 1 : 2,
+            hasChrome:flags & 4 == 0,blocked:flags & 8 != 0,visible:flags & 16 != 0,
+            misses:flags & 32 == 0 ? 2 : 1,attempted:flags & 64 != 0)
+        precondition(permitted == (flags == 0))
+    }
+    for n in 0...2 {precondition(!DesktopWake.listIsVisible(rows:n,uncertain:11-n,marker:true,hidden:0))}
+    precondition(DesktopWake.listIsVisible(rows:11,uncertain:0,marker:true,hidden:0))
+    print("PASS: uncertain 11-row snapshots do not imply expanded sidebar")
+    // Replay the two observed 1.11.5 sequences. Never select based on
+    // ambiguity alone. Require a new positive match after the toggle.
+    for hits in [[0,0],[1,0],[2,1]] {
+        var pass = 0, actions = [String]()
+        let result = DesktopWake.recover(scan:{()->DesktopWake.Candidate<String> in
+            pass += 1
+            if pass > hits.count {return .chat("unique verified row")}
+            let n = hits[pass-1]
+            let shown = DesktopWake.listIsVisible(rows:n,uncertain:11-n,marker:true,hidden:0)
+            return DesktopWake.canToggle(complete:true,windows:1,hasChrome:true,blocked:false,
+                visible:shown,misses:pass,attempted:!actions.isEmpty) ? .reveal("cmd-b") : .missing
+        },valid:{true},press:{actions.append($0);return true},wait:{_ in})
+        precondition(actions == ["cmd-b","unique verified row"] && result.hasPrefix("已展開"))
+    }
+    print("PASS: replayed stale marker and 9–11 unknown rows, one toggle then verified selection")
+    var sidebarSteps:[DesktopWake.Candidate<String>] = [.missing,.reveal("cmd-b"),.missing,.missing,.missing,.missing,.missing,.missing]
+    var shortcuts = 0
+    let noRow = DesktopWake.recover(scan:{sidebarSteps.removeFirst()},valid:{true},press:{item in
+        precondition(item=="cmd-b");shortcuts+=1;return true
+    },wait:{_ in})
+    precondition(shortcuts == 1 && noRow.contains("30") && !noRow.contains("已展開"))
+    print("PASS: 128 sidebar guard combinations and shortcut without visible chat never reports success")
+    var scans:[DesktopWake.Candidate<String>] = [.missing,.reveal("sidebar"),.reveal("project"),.chat("old"),.chat("target")]
+    var actions=[String]()
+    let recovered = DesktopWake.recover(scan:{scans.removeFirst()},valid:{true},press:{item in
+        actions.append(item);return item != "old"
+    },wait:{_ in})
+    precondition(actions == ["sidebar","project","old","target"] && recovered.hasPrefix("已展開"))
+    var allowed = true
+    _ = DesktopWake.recover(scan:{allowed=false;return .chat("busy")},valid:{allowed},press:{_ in fatalError()},wait:{_ in})
+    _ = DesktopWake.recover(scan:{DesktopWake.Candidate<String>.ambiguous},valid:{true},press:{_ in fatalError()},wait:{_ in})
+    var attempts = 0
+    let reason = DesktopWake.recover(scan:{attempts+=1;return DesktopWake.Candidate<String>.missing},valid:{true},press:{_ in fatalError()},wait:{_ in})
+    precondition(attempts == 8 && reason.contains("30"))
+    print("PASS: collapsed sidebar and workspace, delayed list, stale element, busy and ambiguous guards, bounded retry")
     var opened=[Int]()
-    c.wakeRequest = { t,done in
+    c.wakeRequest = { t,_,done in
         precondition(t.id == id)
         opened.append(t.provider)
         done("mock wake")
@@ -296,5 +380,5 @@ import SQLite3
  }
 }
 EOF
-swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Language.swift Appearance.swift Picker.swift Wake.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
+swiftc -module-cache-path /tmp/relay-swift-cache "$work/App.swift" "$work/Engine.swift" Language.swift Appearance.swift Picker.swift Wake.swift WakeHelper.swift "$work/History.swift" Quota.swift "$work/Relay.swift" "$work/Schedule.swift" -o "$work/check"
 "$work/check" "$work"

@@ -211,7 +211,11 @@ let queueFile = storage.appendingPathComponent("jobs.json")
             save()
         }
     }
-    var wakeRequest = DesktopWake.request
+    var wakeRequest: (DesktopThread,String?,@escaping(String)->Void)->Void = { source,delivery,done in
+        if source.provider == 0 {DesktopWake.request(source,done:done)}
+        else if let delivery {WakeClient.run(delivery,done:done)}
+        else {done("對話 ID 無效")}
+    }
     private func waiting(_ source:DesktopThread,_ sent:Date,_ now:Date) {
         let previous = j.status
         j.status = "等待喚醒"
@@ -230,7 +234,7 @@ let queueFile = storage.appendingPathComponent("jobs.json")
         j.until[j.current] = now.addingTimeInterval(5)
         j.record("第 "+String(j.wakeCount!)+" 次喚醒原串，未重送訊息")
         guard save() else {return}
-        wakeRequest(source) { [weak self] result in
+        wakeRequest(source,j.deliveryID) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self,self.j.desktopSent == sent,self.j.lastWake == now,self.j.status == "等待喚醒" else {return}
                 self.j.reason = result
@@ -563,13 +567,15 @@ struct JobDetail:View {
                 }
                 Text(job.plan.map{tr($0.rawValue)+tr(" · 僅使用 ")+names[job.first]+tr(" · 排程期間請保持 App 開啟")} ?? tr("開始後，兩個服務都可讀寫所選專案並接收任務內容。請選擇可信任的專案。")).font(.callout).foregroundStyle(.secondary)
                 if job.desktopMode == true {Text(job.current == 0 ? tr("桌面原串續工 · 沿用原對話模型") : tr("桌面原串續工 · Antigravity")).foregroundStyle(.teal)}
-                if job.desktopMode == true && job.current == 1 {
+                if (job.desktopMode == true && job.current == 1) || job.status == "待命" {
                     HStack {
                         Button(tr("檢查喚醒權限")) {
-                            if AXIsProcessTrusted() {permissionMessage = tr("已允許輔助使用")}
-                            else {
-                                permissionMessage = tr("請允許 AI Relay 使用輔助使用功能，再按一次檢查。")
-                                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
+                            WakeClient.run("check") { result in
+                                if result == "allowed" {permissionMessage = tr("已允許輔助使用")}
+                                else if result == "denied" {
+                                    permissionMessage = tr("請允許 AI Relay Wake 使用輔助使用功能")
+                                    if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
+                                } else {permissionMessage = tr(result)}
                             }
                         }
                         Text(permissionMessage.isEmpty ? tr("Antigravity 自動選取原串需要輔助使用權限。") : permissionMessage).font(.caption)

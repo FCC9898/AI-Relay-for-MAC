@@ -87,6 +87,9 @@ struct DesktopThread:Identifiable, Codable {
 struct DesktopHistory {
     var root = home
     func list(_ provider:Int, id:String? = nil) throws -> [DesktopThread] {
+        #if WAKE_HELPER
+        guard provider == 1 else {return []}
+        #else
         if provider == 0 {
             let db = try Reader(root+"/.codex/state_5.sqlite")
             let history = try Reader(root+"/.codex/thread_history_1.sqlite")
@@ -104,6 +107,7 @@ struct DesktopHistory {
                 return DesktopThread(id:r[0],provider:0,title:r[1],path:r[2],date:Date(timeIntervalSince1970:Double(r[3]) ?? 0),revision:t[0]+t[1],busy:!["completed","failed","interrupted"].contains(t[1]),quota:limited,turnKey:t[0])
             }
         }
+        #endif
         let db = try Reader(root+"/.gemini/antigravity/conversation_summaries.db")
         let filter = id == nil ? "" : " AND conversation_id=?"
         return try db.rows("""
