@@ -11,6 +11,8 @@ struct ThreadPicker:View {
     @LocalState<String> private var excerpt = ""
     @LocalState<String> private var path = ""
     @LocalState<String> private var issue = ""
+    @LocalState<Bool> private var repeating = false
+    @LocalState<Series> private var series = Series()
     @LocalState<Bool> private var desktop = false
     @LocalState<Int> private var mode = 0
     @LocalState<Date> private var startTime = Date().addingTimeInterval(3600)
@@ -74,6 +76,12 @@ struct ThreadPicker:View {
         var job = Job(folder:path,goal:excerpt)
         job.origin = selected;job.desktopMode = desktop
         if let selected {job.instruction = text(for:selected)}
+        if desktop && repeating {
+            var previewSeries = series
+            previewSeries.english = board.english
+            previewSeries.base = job.desktopPrompt
+            return previewSeries.prompt("…")
+        }
         return job.prompt.replacingOccurrences(of:job.note,with:".ai-relay-<任務 ID>.md")
     }
     func refreshQuota(){
@@ -156,6 +164,7 @@ struct ThreadPicker:View {
     }
     var canSubmit:Bool {
         guard instructions != nil,let t = selected,!path.isEmpty,!loadingModels || provider == 0 else {return false}
+        if desktop && repeating && !(1...86400).contains(series.interval) {return false}
         if desktop && mode == 0 {return false}
         if provider == 1 && agyOptions.isEmpty {return false}
         if mode == 3 {return t.busy && t.turnKey != nil && !excerpt.isEmpty}
@@ -181,6 +190,8 @@ struct ThreadPicker:View {
             let current = try history.current(t)
             selected = current; path = current.path
             let prior = board.existing(t)?.j
+            repeating = prior?.series != nil
+            series = prior?.series ?? Series()
             desktop = prior?.desktopMode == true || (t.provider == 0 && prior?.writerConflict == true) || (prior == nil && desktop)
             codexModel = prior?.codexModel ?? ""
             if t.provider == 1 {
@@ -226,6 +237,38 @@ struct ThreadPicker:View {
             }
         }.frame(width:290)
     }
+    var seriesEditor:some View {
+        VStack(alignment:.leading,spacing:8){
+            Toggle(tr("連續自動續工"),isOn:$repeating).font(.headline)
+            if repeating {
+                HStack {
+                    Toggle(tr("不限次數"),isOn:$series.unlimited)
+                    if !series.unlimited {
+                        Stepper(tr("總次數（含首次）")+"  "+String(series.limit),value:$series.limit,in:1...999)
+                    }
+                }
+                HStack {
+                    Text(tr("間隔（秒）"))
+                    TextField("",value:$series.interval,format:.number.grouping(.never)).frame(width:85)
+                    Stepper("",value:$series.interval,in:1...86400).labelsHidden()
+                    Text("1–86,400").font(.caption).foregroundStyle(.secondary)
+                }
+                Picker(tr("續工條件"),selection:$series.trigger){
+                    Text(tr("僅工作未完成")).tag(Series.Trigger.more)
+                    Text(tr("每次回覆後")).tag(Series.Trigger.each)
+                    Text(tr("僅額度恢復後")).tag(Series.Trigger.quota)
+                }.onChange(of:series.trigger){_,v in if v == .quota {series.resumeQuota = true}}
+                if series.trigger != .quota {
+                    Toggle(tr("額度恢復後自動繼續"),isOn:$series.resumeQuota)
+                    Toggle(tr("連續回覆相同時停止"),isOn:$series.stopRepeat)
+                }
+                if series.trigger == .each {
+                    Stepper(tr("連續失敗停止次數")+"  "+String(series.failureLimit),value:$series.failureLimit,in:1...10)
+                }
+                Text(tr("每輪附加識別碼與狀態指示。僅未完成模式需要 RELAY_MORE。完成、需授權或原串變更時停止。")).font(.caption).fixedSize(horizontal:false,vertical:true)
+            }
+        }.padding(10).background(.quaternary,in:RoundedRectangle(cornerRadius:8))
+    }
     var detail:some View {
         VStack(alignment:.leading,spacing:7){
             if let t = selected {
@@ -242,6 +285,7 @@ struct ThreadPicker:View {
                 }
                 if desktop {Text(provider == 1 ? tr("直接傳送至 Antigravity 原對話，使用選定模型。請保持桌面版開啟。") : tr("只送出自訂指令或預設續工文字。桌面版沿用原串的模型、權限與上下文。")).foregroundStyle(.secondary)}
                 else {Text(t.provider == 0 ? (mode == 0 ? tr("使用原串 ID 續寫。交接時另一個服務會收到下方文字。") : tr("使用 Codex 原串 ID 續寫，不切換服務。")) : tr("從桌面索引擷取近期文字，在 CLI 另開接力對話，原桌面串不會更新。")).foregroundStyle(.secondary)}
+                if desktop {seriesEditor}
                 editor(t)
                 Text(desktop ? tr("原串節錄 · 僅供核對，不重送") : t.busy ? tr("監看中的對話 · 唯讀預覽") : tr("交接文字 · 可刪除敏感內容")).font(.headline)
                 TextEditor(text:$excerpt).frame(height:110).font(.body).padding(6).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(t.busy || desktop)
@@ -307,6 +351,14 @@ struct ThreadPicker:View {
                             job.desktopMode = desktop
                             if !desktop && !codexModel.isEmpty {job.codexModel = codexModel}
                         } else {job.model = chosenModel;job.desktopMode = desktop}
+                        if desktop && repeating {
+                            var config = Series(trigger:series.trigger,limit:series.limit,interval:series.interval,
+                                failureLimit:series.failureLimit,unlimited:series.unlimited,stopRepeat:series.stopRepeat,
+                                resumeQuota:series.resumeQuota)
+                            config.base = job.desktopPrompt
+                            config.english = board.english
+                            job.series = config
+                        }
                         if mode != 0 {
                             job.plan = mode == 3 ? .reserved : mode == 1 ? .automatic : .timed
                             if mode == 3 {job.watching = true}

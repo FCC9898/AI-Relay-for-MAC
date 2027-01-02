@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 let home = FileManager.default.homeDirectoryForCurrentUser.path
 let binaries = ["/opt/homebrew/bin/codex", home + "/.local/bin/agy"]
@@ -45,6 +46,7 @@ struct Job: Codable {
     var watchErrors:Int?
     var usageSummary:String?
     var desktopMode:Bool?
+    var series:Series?
     var desktopSent:Date?
     var lastWake:Date?
     var wakeCount:Int?
@@ -63,7 +65,7 @@ struct Job: Codable {
     }
     var writerConflict:Bool {last.lowercased().contains("already has an active writer")}
     var title:String {origin?.title ?? (goal.isEmpty ? "新任務" : String(goal.prefix(48)))}
-    var active: Bool { ["等待喚醒","等待資料庫恢復","等待桌面連線","原串送出中","已排入原串","桌面執行中","等待原串解鎖","等待專案","預約監看","等待排程","查詢額度","執行中","等待額度","準備接力"].contains(status) }
+    var active: Bool { ["等待續工","等待喚醒","等待資料庫恢復","等待桌面連線","原串送出中","已排入原串","桌面執行中","等待原串解鎖","等待專案","預約監看","等待排程","查詢額度","執行中","等待額度","準備接力"].contains(status) }
     var note: String { ".ai-relay-\(id).md" }
     var prompt: String {
         if desktopMode == true {return desktopPrompt}
@@ -321,5 +323,79 @@ final class Runner {
                 if let process, process.isRunning {process.terminate()}
             }
         }
+    }
+}
+
+struct Series:Codable {
+    enum Trigger:String,Codable {case more,each,quota}
+    var trigger = Trigger.more
+    var limit = 5, interval = 30, failureLimit = 3
+    var unlimited = false, stopRepeat = true, resumeQuota = true
+    var base = "", previous = "", failures = 0
+    var english = false
+    func prompt(_ id:String)->String {
+        let rules = english
+          ? "End with exactly one status on its own last line. RELAY_DONE if finished, RELAY_MORE only after concrete progress with work remaining, RELAY_BLOCKED if you need a decision or permission, RELAY_FAILED if the attempt failed. Do not repeat completed actions."
+          : "最後一行請單獨回報一個狀態。完成用 RELAY_DONE，有實質進展且尚有工作用 RELAY_MORE，需要決定或授權用 RELAY_BLOCKED，執行失敗用 RELAY_FAILED。請勿重做已完成的動作。"
+        return base+"\n\n[AI Relay "+id+"]\n"+rules
+    }
+}
+
+extension Job {
+    var atLimit:Bool {
+        guard let s = series else {return false}
+        return !s.unlimited && rounds >= s.limit
+    }
+    var progress:String {
+        guard let s = series else {return ""}
+        return String(rounds)+" / "+(s.unlimited ? "∞" : String(s.limit))
+    }
+    mutating func endSeries(_ message:String, review:Bool = false){
+        status = review ? "需要確認" : "桌面回合結束"
+        reason = message
+        record(message)
+    }
+    // Consume only a confirmed turn. Polls, queue checks and wakes never call
+    // this method until the original user message and terminal state match.
+    mutating func advance(_ t:DesktopThread, reply:String, quota:Bool, now:Date){
+        guard var s = series, desktopSent != nil else {return}
+        desktopSent = nil
+        origin = t
+        instruction = s.base
+        if quota {
+            guard s.resumeQuota else {endSeries("額度耗盡，已停止連續續工");return}
+            guard !atLimit else {endSeries("已達續工次數上限");return}
+            status = "等待額度"
+            until[current] = now.addingTimeInterval(Double(max(300,s.interval)))
+            reason = "桌面原串再度遇到額度限制。"
+            return
+        }
+        let text = reply.trimmingCharacters(in:.whitespacesAndNewlines)
+        let marker = text.components(separatedBy:.newlines).last ?? ""
+        guard !text.isEmpty else {endSeries("無法確認本輪回覆，已停止",review:true);return}
+        if marker == "RELAY_BLOCKED" {endSeries("需要使用者決定，已停止",review:true);return}
+        if marker == "RELAY_DONE" {endSeries("工作已完成，已停止續工");return}
+        if s.trigger == .quota {endSeries("本輪已結束，未遇到額度限制");return}
+        if marker == "RELAY_FAILED" {
+            s.failures += 1
+            series = s
+            if s.failures >= s.failureLimit || s.trigger != .each {
+                endSeries("執行失敗，請確認進度",review:true);return
+            }
+        } else {
+            s.failures = 0
+            if s.trigger == .more && marker != "RELAY_MORE" {
+                endSeries("沒有明確未完成標記，已停止",review:true);return
+            }
+        }
+        let fingerprint = SHA256.hash(data:Data(text.utf8)).map{String(format:"%02x",$0)}.joined()
+        if s.stopRepeat && fingerprint == s.previous {endSeries("連續回覆相同，已停止",review:true);return}
+        s.previous = fingerprint
+        series = s
+        guard !atLimit else {endSeries("已達續工次數上限");return}
+        status = "等待續工"
+        reason = nil
+        until[current] = now.addingTimeInterval(Double(max(1,s.interval)))
+        record(status)
     }
 }

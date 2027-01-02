@@ -11,7 +11,8 @@ grep -q 'language_server' "$work/Relay.swift" && exit 1
 cat > "$work/a" <<'EOF'
 #!/bin/sh
 if [ "$1" = queue ]; then
-  [ "$2" = --thread ] && [ "$3" = "$(cat "${0%/*}/thread")" ] && [ "$4" = --message ] && [ "$5" = "desktop-custom" ] || exit 10
+  [ "$2" = --thread ] && [ "$3" = "$(cat "${0%/*}/thread")" ] && [ "$4" = --message ] || exit 10
+  case "$5" in desktop-custom*) ;; *) exit 10;; esac
   [ "$PWD" != "${0%/*}" ] || exit 11
   echo 1 >> "${0%/*}/delivered"
   echo "Queued message $3 for thread $3."
@@ -45,7 +46,8 @@ if [ "$1" = usage ]; then
   exit
 fi
 if [ "$1" = agentapi ]; then
-  [ "$2" = send-message ] && [ "$3" = --as-user ] && [ "$4" = --model=gemini-4-carbon-high ] && [ "$6" = "$(cat "${0%/*}/thread")" ] && [ "$7" = 繼續工作 ] || exit 12
+  [ "$2" = send-message ] && [ "$3" = --as-user ] && [ "$4" = --model=gemini-4-carbon-high ] && [ "$6" = "$(cat "${0%/*}/thread")" ] || exit 12
+  case "$7" in 繼續工作*) ;; *) exit 12;; esac
   echo 1 >> "${0%/*}/agy-delivered"
 fi
 echo '{"status":"SUCCESS","response":"RELAY_DONE"}'
@@ -389,6 +391,87 @@ import SQLite3
     RelaySidecar.scan()
     let sends = try! String(contentsOf:delivered,encoding:.utf8)
     precondition(sends == "1\n" && c.j.status == "等待喚醒")
+    sql(turns,"ALTER TABLE thread_items ADD COLUMN turn_id TEXT")
+    sql(ag,"CREATE TABLE conversations_fts(conversation_id,user_body,user_step_byte_offsets,agent_body,agent_step_byte_offsets,chunk_index)")
+    let steps = ".gemini/antigravity/conversations/"+id+".db"
+    try! fm.createDirectory(at:storage.appendingPathComponent(steps).deletingLastPathComponent(),withIntermediateDirectories:true)
+    sql(steps,"CREATE TABLE steps(idx,step_type,step_payload)")
+    for provider in 0...1 {
+        var task = provider == 0 ? original : agJob
+        task.origin = try! DesktopHistory().list(provider,id:id).first!
+        task.rounds = 0
+        task.until[provider] = Date()
+        task.series = Series(limit:2,interval:2,base:task.desktopPrompt)
+        c.j = task
+        c.start()
+        var messages = Set<String>()
+        for n in 1...2 {
+            RunLoop.main.run(until:Date().addingTimeInterval(n == 1 ? 1.1 : 3.0))
+            precondition(c.j.rounds == n && c.j.desktopSent != nil, "missing run: "+c.j.status)
+            let message = c.j.desktopPrompt
+            precondition(messages.insert(message).inserted)
+            if provider == 0 {
+                let data = try! JSONSerialization.data(withJSONObject:["content":[["text":message]]])
+                let body = String(decoding:data,as:UTF8.self)
+                sql(turns,"INSERT INTO thread_turns VALUES ('\(id)','r\(n)','completed','',\(10+n))")
+                sql(turns,"INSERT INTO thread_items VALUES ('\(id)','userMessage','\(body)',\(10+n*2),'r\(n)')")
+                sql(turns,"INSERT INTO thread_items VALUES ('\(id)','agentMessage','{\"text\":\"step \(n)\\nRELAY_MORE\"}',\(11+n*2),'r\(n)')")
+            } else {
+                RelaySidecar.scan();RelaySidecar.scan()
+                let k = 2000+n*2
+                sql(ag,"UPDATE conversation_summaries SET last_user_input_step_index=\(k),step_count=\(k+2)")
+                sql(ag,"INSERT INTO conversations_fts VALUES ('\(id)','\(message)','[[\(k),0]]','step \(n)\nRELAY_MORE','[[\(k+1),0]]',\(n))")
+                sql(steps,"INSERT INTO steps VALUES (\(k+1),1,'')")
+            }
+            c.j = try! JSONDecoder().decode(Job.self,from:JSONEncoder().encode(c.j))
+            c.inspectDesktop(sample:MonitorSample(c.j,DesktopHistory()))
+            precondition(c.j.desktopSent == nil && c.j.status == (n == 1 ? "等待續工":"桌面回合結束"),c.j.status+" "+(c.j.reason ?? ""))
+            c.inspectDesktop()
+        }
+        let file = provider == 0 ? storage.appendingPathComponent("delivered") : delivered
+        let total = try! String(contentsOf:file,encoding:.utf8)
+        precondition(total == "1\n1\n1\n")
+        print("PASS: two distinct timed desktop deliveries, resume after decode, no duplicate",provider)
+    }
+    var cycle = c.j
+    cycle.series = Series(unlimited:true)
+    cycle.rounds = 24
+    func respond(_ text:String,quota:Bool = false){
+        cycle.desktopSent = Date()
+        let t = cycle.origin!
+        cycle.advance(t,reply:text,quota:quota,now:Date())
+    }
+    respond("progress\nRELAY_MORE")
+    precondition(cycle.status == "等待續工")
+    respond("progress\nRELAY_MORE")
+    precondition(cycle.status == "需要確認")
+    respond("no marker")
+    precondition(cycle.status == "需要確認")
+    cycle.series?.trigger = .each
+    respond("next")
+    precondition(cycle.status == "等待續工")
+    respond("RELAY_DONE")
+    precondition(cycle.status == "桌面回合結束")
+    respond("RELAY_BLOCKED")
+    precondition(cycle.status == "需要確認")
+    cycle.series?.stopRepeat = false
+    for _ in 1...3 {respond("RELAY_FAILED")}
+    precondition(cycle.status == "需要確認")
+    cycle.series?.trigger = .quota
+    respond("",quota:true)
+    precondition(cycle.status == "等待額度")
+    respond("RELAY_MORE")
+    precondition(cycle.status == "桌面回合結束")
+    var changed = agJob
+    changed.series = Series()
+    changed.desktopSent = Date()
+    changed.instruction = "different user input"
+    changed.status = "已排入原串"
+    c.j = changed
+    c.inspectDesktop()
+    precondition(c.j.status == "需要確認" && !c.j.active)
+    print("PASS: changed user turn stops series")
+    print("PASS: unlimited, quota, missing marker, repeat, done, blocked, failures")
     print("PASS: two wakes per provider, persistent 30s cooldown, no duplicate delivery")
     print("PASS: Antigravity sidecar preflight database retry, same UUID target, model, instruction and one delivery")
     print("PASS: custom desktop message, queue, original turn, restart, completion, no duplicate")

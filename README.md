@@ -1,6 +1,16 @@
-# AI Relay 1.13.0
+# AI Relay 1.14.0
 
 **English** · [繁體中文](README.zh-TW.md) · [1.13.0 resource benchmark report (Traditional Chinese)](RESOURCE-1.13.0.md)
+
+## Automatic follow-ups
+
+In **Use existing chat**, select a Codex or Antigravity conversation, enable **Resume in desktop chat**, then **Automatic follow-ups**. Existing schedules keep their original behavior. Each new series has its own settings. The default is five sends including the first, with 30 seconds between a confirmed reply and the next quota check. Choose 1–999 runs or Unlimited and 1–86,400 seconds. Unlimited can consume future quota until a stop condition applies. Pause to prevent further runs. Messages already queued can still execute.
+
+- **Only unfinished work** requires a final line of `RELAY_MORE`. Missing markers stop for review.
+- **After each reply** also continues on an unmarked reply. A reported `RELAY_FAILED` counts toward the consecutive failure limit (1–10). An uncertain delivery never triggers an automatic resend.
+- **Only after quota reset** waits for the same service following a confirmed quota failure. Other modes can also enable quota recovery. A quota failure counts as a run if the instruction was sent. The next quota check waits at least five minutes or the configured interval, whichever is longer.
+
+Each instruction includes a unique ID and a request for a final status. `RELAY_DONE` and `RELAY_BLOCKED` stop the series. These markers depend on model responses. The optional repeated-reply check compares consecutive trimmed replies. A changed chat or project prevents another automatic send. The 30-second wake check navigates to an already queued message and never increments the run counter.
 
 AI Relay is a macOS app for scheduling work in existing Codex and Antigravity conversations. You can give each chat its own resume instruction, choose when to run it, and track progress in one window. Tasks that share a project folder run in sequence.
 

@@ -278,3 +278,33 @@ extension DesktopHistory {
         }
     }
 }
+
+extension DesktopHistory {
+    func finalReply(_ t:DesktopThread) throws -> String {
+        guard !t.busy,let key = t.turnKey else {return ""}
+        if t.provider == 0 {
+            let db = try openReader(root+"/.codex/thread_history_1.sqlite")
+            let row = try db.rows("""
+                SELECT turn_id,json_extract(item_json,'$.text') FROM thread_items
+                WHERE thread_id=? AND item_type='agentMessage'
+                AND json_extract(item_json,'$.phase') IS NOT 'commentary'
+                ORDER BY rollout_ordinal DESC LIMIT 1
+                """,t.id).first
+            return row?.first == key ? row?.last ?? "" : ""
+        }
+        guard let step = Int(key) else {return ""}
+        let db = try openReader(root+"/.gemini/antigravity/conversation_summaries.db")
+        let rows = try db.rows("""
+            SELECT agent_body,agent_step_byte_offsets FROM conversations_fts
+            WHERE conversation_id=? ORDER BY cast(chunk_index as integer) DESC LIMIT 2
+            """,t.id)
+        for row in rows {
+            guard let offsets = try? JSONDecoder().decode([[Int]].self,from:Data(row[1].utf8)),
+                  let last = offsets.last,last.count == 2,last[0] > step else {continue}
+            let bytes = row[0].utf8
+            guard last[1] >= 0,last[1] < bytes.count else {return ""}
+            return String(decoding:bytes.dropFirst(last[1]),as:UTF8.self)
+        }
+        return ""
+    }
+}

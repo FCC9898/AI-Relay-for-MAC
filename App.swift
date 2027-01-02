@@ -181,10 +181,14 @@ struct MonitorSample {
     var received:Result<Bool,Error>?
     var queue:Result<[String],Error>?
     var replied:Result<Bool,Error>?
+    var answer:Result<String,Error>?
     init(_ job:Job,_ h:DesktopHistory){
         guard let source = job.origin else {live = .failure(HistoryError("找不到原對話，請重新選取。"));return}
         live = Result {try h.current(source)}
         guard case let .success(t) = live else {return}
+        if job.series != nil,job.desktopSent != nil,!t.busy,t.turnKey != source.turnKey {
+            answer = Result {try h.finalReply(t)}
+        }
         if job.desktopSent == nil {
             guard !t.busy,t.turnKey == source.turnKey,t.path == source.path else {return}
             quota = Result {try h.quotaStopped(t)}
@@ -251,7 +255,7 @@ struct MonitorSample {
             j.status = "已排入原串";j.until[j.current] = Date();save();return
         }
         if j.rounds == 0 { j.current = j.first }
-        if j.rounds >= 20 { j.rounds = 0 }
+        if j.series == nil && j.rounds >= 20 { j.rounds = 0 }
         j.reason = nil
         j.schedule(Date()); j.record(j.plan?.rawValue ?? "已啟用自動接力")
         save()
@@ -349,13 +353,22 @@ struct MonitorSample {
         }
         do {
             let live = try sample?.live.get() ?? history.current(source)
-            if live.turnKey != source.turnKey,try sample?.received?.get() ?? history.agyReceived(live,message:j.desktopPrompt) {
+            let matched = try live.turnKey != source.turnKey && (sample?.received?.get() ?? history.agyReceived(live,message:j.desktopPrompt))
+            if j.series != nil && (live.path != source.path || (live.turnKey != source.turnKey && !matched)) {
+                j.endSeries("原串已變更，停止連續續工",review:true);save();return
+            }
+            if live.turnKey != source.turnKey,matched {
                 if live.busy {
                     j.status = "桌面執行中";j.reason = "已確認原串收到訊息。請在 Antigravity 查看進度。"
                 } else if try sample?.quota?.get() ?? history.quotaStopped(live) {
+                    if j.series != nil {j.advance(live,reply:"",quota:true,now:now);save();return}
                     j.origin = live;j.desktopSent = nil;j.status = "等待額度"
                     j.until[1] = now.addingTimeInterval(300);j.reason = "原串額度耗盡，稍後重新查詢。"
                 } else if try sample?.replied?.get() ?? history.agyReplied(live) {
+                    if j.series != nil {
+                        let answer = try sample?.answer?.get() ?? history.finalReply(live)
+                        j.advance(live,reply:answer,quota:false,now:now);save();return
+                    }
                     j.origin = live;j.desktopSent = nil;j.status = "桌面回合結束"
                     j.reason = "已確認 Antigravity 原對話出現新回覆。"
                 } else if age > 90 {
@@ -386,11 +399,18 @@ struct MonitorSample {
         do {
             let live = try sample?.live.get() ?? history.current(source)
             let received = try sample?.received?.get() ?? history.received(source.id,message:j.desktopPrompt)
+            if j.series != nil && (live.path != source.path || (live.turnKey != source.turnKey && !received)) {
+                j.endSeries("原串已變更，停止連續續工",review:true);save();return
+            }
             if live.turnKey != source.turnKey && received {
                 if live.busy {
                     j.status = "桌面執行中"
                     j.reason = "已在原對話確認指令。請在 ChatGPT 查看進度或停止工作。"
                 } else {
+                    if j.series != nil && (live.quota || live.revision.hasSuffix("completed")) {
+                        let answer = live.quota ? "" : try sample?.answer?.get() ?? history.finalReply(live)
+                        j.advance(live,reply:answer,quota:live.quota,now:now);save();return
+                    }
                     j.desktopSent = nil
                     j.origin = live
                     if live.quota {
@@ -467,6 +487,10 @@ struct MonitorSample {
         start()
     }
     private func launch(){
+        if j.series != nil && (j.desktopMode != true || j.origin?.provider != j.current || j.plan == nil) {
+            j.endSeries("原串已變更，停止連續續工",review:true);save();return
+        }
+        if j.atLimit {j.endSeries("已達續工次數上限");save();return}
         if board?.conflict(self) == true {
             j.status = "等待專案";j.reason = "另一個任務正在寫入相同或重疊的資料夾，15 秒後重試。"
             j.until[j.current] = Date().addingTimeInterval(15);save();return
@@ -475,7 +499,7 @@ struct MonitorSample {
         if let source = j.origin {
             do {
                 let latest = try DesktopHistory().latest(source)
-                guard latest.revision == source.revision && latest.path == source.path else {
+                guard latest.revision == source.revision && latest.path == source.path && (j.series == nil || latest.turnKey == source.turnKey) else {
                     throw HistoryError("原串已變更，請重新接管以免重複執行。")
                 }
             } catch let e as DatabaseUnavailable {retryDatabase(e);return}
@@ -487,6 +511,9 @@ struct MonitorSample {
         }
         if j.desktopMode == true {
             do {
+                if let series = j.series {
+                    j.instruction = series.prompt(UUID().uuidString)
+                }
                 if i == 1 {
                     let ready = storage.appendingPathComponent("Antigravity/ready")
                     guard j.origin?.provider == 1,j.model != nil,j.desktopPrompt.utf8.count < 100000 else {
@@ -545,6 +572,7 @@ struct JobRow:View {
             }
             Text(j.origin == nil && j.goal.isEmpty ? tr("新任務") : j.title).lineLimit(2).font(.headline)
             Text((j.current == 0 ? j.codexModel : j.model) ?? tr("預設模型")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if j.series != nil {Text(tr("續工進度")+"  "+j.progress).font(.caption.bold()).monospacedDigit()}
             if j.status == "等待喚醒",let sent = j.desktopSent {
                 HStack {Text(tr("已等候"));Text(sent,style:.timer).monospacedDigit();Text(tr("喚醒 ")+String(j.wakeCount ?? 0)+(UIStrings.english ? "" : " 次"))}.font(.caption)
                 Text(displayMessage(j.reason ?? "")).font(.caption).foregroundStyle(.orange).lineLimit(2)
@@ -639,7 +667,7 @@ struct JobDetail:View {
                     Text(job.folder.isEmpty ? tr("尚未指定資料夾") : job.folder).lineLimit(1).truncationMode(.middle).help(job.folder)
                 }.disabled(locked || job.rounds > 0 || job.origin != nil)
                 Text(job.origin.map{(job.desktopMode == true ? names[$0.provider]+tr(" 原串續工") : tr($0.kind))+" · "+$0.title} ?? tr("任務目標與驗收條件")).lineLimit(1).font(.headline)
-                if let instruction = job.instruction {
+                if let instruction = job.series?.base ?? job.instruction {
                     Text(tr("自訂續工指令 · ")+instruction).lineLimit(2).help(instruction).textSelection(.enabled)
                 }
                 TextEditor(text:$c.j.goal).font(.body).padding(8).frame(height:100).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(locked || job.rounds > 0 || job.origin != nil)
@@ -663,6 +691,9 @@ struct JobDetail:View {
                     }
                 }
                 Text(job.plan.map{tr($0.rawValue)+tr(" · 僅使用 ")+names[job.first]+tr(" · 排程期間請保持 App 開啟")} ?? tr("開始後，兩個服務都可讀寫所選專案並接收任務內容。請選擇可信任的專案。")).font(.callout).foregroundStyle(.secondary)
+                if let series = job.series {
+                    Text(tr("續工進度")+"  "+job.progress+" · "+String(series.interval)+tr(" 秒間隔")).font(.headline)
+                }
                 if job.desktopMode == true {Text(job.current == 0 ? tr("桌面原串續工 · 沿用原對話模型") : tr("桌面原串續工 · Antigravity")).foregroundStyle(.teal)}
                 if (job.desktopMode == true && job.current == 1) || job.status == "待命" {
                     HStack {
