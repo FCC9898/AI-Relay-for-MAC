@@ -538,9 +538,9 @@ struct JobRow:View {
     var body:some View {
         VStack(alignment:.leading,spacing:6){
             HStack {
-                Text(names[j.current]).font(.caption.bold())
+                Text(names[j.current]).font(.caption.bold()).fixedSize()
                 Spacer()
-                Text(c.stopping ? tr("正在停止") : tr(j.status)).font(.caption.bold())
+                Text(c.stopping ? tr("正在停止") : tr(j.status)).font(.caption.bold()).fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.trailing)
                     .foregroundStyle(j.status == "需要確認" ? Color.red : j.status == "執行中" ? .green : j.active ? .orange : .secondary)
             }
             Text(j.origin == nil && j.goal.isEmpty ? tr("新任務") : j.title).lineLimit(2).font(.headline)
@@ -572,10 +572,12 @@ struct Desk:View {
                         Capsule().fill(i<2 ? Color.cyan : Color.pink).frame(width:4,height:16).rotationEffect(.degrees(25))
                     }
                 }
-                HStack {
+                // English action labels need their full intrinsic button widths.
+                let actions = board.english ? AnyLayout(VStackLayout(alignment:.leading,spacing:8)) : AnyLayout(HStackLayout())
+                actions {
                     Button(tr("接管既有對話"),systemImage:"plus.bubble"){picking = true}.buttonStyle(.borderedProminent)
                     Button(tr("新任務")){board.draft()}
-                }.disabled(!board.owns)
+                }.fixedSize().disabled(!board.owns)
                 Text(tr("任務與排程 · ")+String(board.items.count)).font(.headline).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(spacing:8){
@@ -600,10 +602,10 @@ struct Desk:View {
                 Picker(tr("電源模式"),selection:$board.power){
                     ForEach(Board.Power.allCases,id:\.self){mode in Text(mode.label).tag(mode)}
                 }.pickerStyle(.segmented).labelsHidden()
-                if board.power == .saver {Text(tr("等額度時允許睡眠")).font(.caption)}
-                Text(tr("關閉視窗後繼續執行。退出 App 會停止排程。")).font(.caption).foregroundStyle(.secondary)
+                if board.power == .saver {Text(tr("等額度時允許睡眠")).font(.caption).fixedSize(horizontal:false,vertical:true)}
+                Text(tr("關閉視窗後繼續執行。退出 App 會停止排程。")).font(.caption).fixedSize(horizontal:false,vertical:true).foregroundStyle(.secondary)
                 Button(tr("顯示本機紀錄")){NSWorkspace.shared.open(storage)}.buttonStyle(.link)
-            }.padding(18).frame(width:290).background(RelaySky(sidebar:true))
+            }.padding(18).frame(width:board.english ? 312 : 290).background(RelaySky(sidebar:true))
             Divider()
             if let item = board.current,board.owns {
                 JobDetail(c:item).id(item.j.id)
@@ -627,7 +629,7 @@ struct JobDetail:View {
                     Text(job.origin?.title ?? tr("開發任務")).font(.title2.bold()).lineLimit(2)
                     Spacer()
                     if job.status == "執行中" {ProgressView().controlSize(.small)}
-                    Text(c.stopping ? tr("正在停止") : tr(job.status)).bold().foregroundStyle(job.active ? Color.teal : .secondary)
+                    Text(c.stopping ? tr("正在停止") : tr(job.status)).bold().fixedSize().foregroundStyle(job.active ? Color.teal : .secondary)
                 }
                 HStack {
                     Button(tr("選擇專案…")){
@@ -642,7 +644,7 @@ struct JobDetail:View {
                 }
                 TextEditor(text:$c.j.goal).font(.body).padding(8).frame(height:100).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(locked || job.rounds > 0 || job.origin != nil)
                 HStack {
-                    Picker(tr("優先使用"),selection:$c.j.first){ Text("Codex").tag(0);Text("Antigravity").tag(1) }.frame(width:205).disabled(locked || job.rounds > 0 || job.origin != nil)
+                    Picker(tr("優先使用"),selection:$c.j.first){ Text("Codex").tag(0);Text("Antigravity").tag(1) }.fixedSize().disabled(locked || job.rounds > 0 || job.origin != nil)
                     Spacer()
                     Button(tr("移除")){
                         let a = NSAlert();a.messageText = tr("從清單移除此任務？");a.informativeText = tr("會保留原對話、專案檔案和自訂指令。");a.addButton(withTitle:tr("移除"));a.addButton(withTitle:tr("取消"))

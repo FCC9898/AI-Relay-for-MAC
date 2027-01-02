@@ -43,14 +43,19 @@ struct ThreadPicker:View {
         let changed = value != (instructions?.saved[key] ?? "")
         let empty = value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         return VStack(alignment:.leading,spacing:5){
-            HStack {
-                Text(tr("自訂續工指令")).font(.headline)
-                Text(changed ? tr("未儲存") : empty ? tr("使用預設") : tr("已儲存")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(tr("還原預設")){drafts[key] = ""}.disabled(value.isEmpty)
-                Button(tr("儲存指令")){
-                    do {try saveInstruction(t)} catch {instructionError = error.localizedDescription}
-                }.disabled(!changed || instructions == nil)
+            let editorLayout = board.english ? AnyLayout(VStackLayout(alignment:.leading,spacing:5)) : AnyLayout(HStackLayout())
+            editorLayout {
+                HStack {
+                    Text(tr("自訂續工指令")).font(.headline)
+                    Text(changed ? tr("未儲存") : empty ? tr("使用預設") : tr("已儲存")).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer(minLength:0)
+                    Button(tr("還原預設")){drafts[key] = ""}.disabled(value.isEmpty)
+                    Button(tr("儲存指令")){
+                        do {try saveInstruction(t)} catch {instructionError = error.localizedDescription}
+                    }.disabled(!changed || instructions == nil)
+                }
             }
             TextEditor(text:Binding(get:{text(for:t)},set:{drafts[key] = $0}))
                 .id(key).font(.body).accessibilityLabel(tr("自訂續工指令"))
@@ -119,7 +124,7 @@ struct ThreadPicker:View {
             Button(tr("更新模型")){loadModels()}.disabled(loadingModels)
             Text(String(provider == 1 ? agyOptions.count : codexOptions.count)+tr(" 款")).font(.caption).foregroundStyle(.secondary)
             }
-        }.frame(width:390)
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
     var scheduleControls:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -131,21 +136,19 @@ struct ThreadPicker:View {
             }.pickerStyle(.segmented).onChange(of:mode){_,_ in refreshQuota()}
             HStack {
                 Group {
-                    Toggle(tr("桌面原串續工"),isOn:$desktop).onChange(of:desktop){_,enabled in
+                    Toggle(tr("桌面原串續工"),isOn:$desktop).fixedSize().onChange(of:desktop){_,enabled in
                         if enabled && mode == 0 {mode = 1}
                     }
                 }
                 if mode != 2 || provider == 1 || !desktop {modelControl}
-                Spacer()
-                if mode == 2 {
-                    DatePicker(tr("開始時間"),selection:$startTime,in:Date()...,displayedComponents:[.date,.hourAndMinute])
-                }
-                if mode != 0 {Button(tr("更新額度")){refreshQuota()}.disabled(request != nil)}
+                if mode != 0 {Button(tr("更新額度")){refreshQuota()}.fixedSize().disabled(request != nil)}
+            }
+            if mode == 2 {
+                DatePicker(tr("開始時間"),selection:$startTime,in:Date()...,displayedComponents:[.date,.hourAndMinute])
             }
             if mode != 0 {
-                HStack {
+                VStack(alignment:.leading,spacing:3) {
                     Text(displayMessage(quotaText)).font(.callout).foregroundStyle(.secondary)
-                    Spacer()
                     Text(mode == 3 ? tr("只在本輪因額度耗盡停止後續工，正常結束就取消。") : mode == 1 ? tr("已有額度會立即續工，只使用原服務。") : tr("到時先確認額度，不足就等待原服務恢復。")).font(.callout)
                 }
             }
@@ -241,7 +244,7 @@ struct ThreadPicker:View {
                 else {Text(t.provider == 0 ? (mode == 0 ? tr("使用原串 ID 續寫。交接時另一個服務會收到下方文字。") : tr("使用 Codex 原串 ID 續寫，不切換服務。")) : tr("從桌面索引擷取近期文字，在 CLI 另開接力對話，原桌面串不會更新。")).foregroundStyle(.secondary)}
                 editor(t)
                 Text(desktop ? tr("原串節錄 · 僅供核對，不重送") : t.busy ? tr("監看中的對話 · 唯讀預覽") : tr("交接文字 · 可刪除敏感內容")).font(.headline)
-                TextEditor(text:$excerpt).frame(minHeight:54).font(.body).padding(6).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(t.busy || desktop)
+                TextEditor(text:$excerpt).frame(height:110).font(.body).padding(6).background(.background,in:RoundedRectangle(cornerRadius:8)).disabled(t.busy || desktop)
                 Text(t.busy ? tr("預約不會中斷原工作。若有新指令，預約失效。Antigravity 會在停止時重新擷取近期文字。") : mode == 3 ? tr("請選擇使用中的對話以預約接管。") : tr("交接節錄不含附件。排程期間請勿同時在原串操作。")).font(.callout).foregroundStyle(.secondary)
             } else {
                 Spacer()
@@ -269,9 +272,17 @@ struct ThreadPicker:View {
                 Text(UIStrings.english ? "\(visible.count) / \(rows.count) chats" : "\(visible.count) / \(rows.count) 筆對話").foregroundStyle(.secondary)
                 Button(tr("重新整理"),systemImage:"arrow.clockwise"){reload()}
             }
-            HStack(spacing:18){sidebar;Divider();detail}
+            HStack(spacing:18){
+                sidebar
+                Divider()
+                ScrollView {
+                    detail.padding(.trailing,10)
+                }
+            }
             Divider()
-            scheduleControls
+            ScrollView {
+                scheduleControls.padding(.trailing,10).frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(height:mode == 0 ? 66 : mode == 2 ? 166 : 130)
             HStack {
                 if let t = selected, let previous = board.existing(t) {
                     Text(previous.j.active ? tr("此對話已有排程，請先暫停再調整。") : tr("確認後將更新此對話的任務。")).foregroundStyle(.orange)
@@ -311,7 +322,7 @@ struct ThreadPicker:View {
                     } catch {issue = error.localizedDescription}
                 }.buttonStyle(.borderedProminent).disabled(!canSubmit)
             }
-        }.padding(22).frame(width:870,height:min(764,(NSScreen.main?.visibleFrame.height ?? 820)-84)).onAppear{
+        }.padding(22).frame(width:board.english ? 900 : 870,height:min(764,(NSApp.keyWindow?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 820)-84)).onAppear{
             do {instructions = try InstructionStore(directory:storage)}
             catch {instructionError = "指令檔讀取失敗："+error.localizedDescription}
             reload()
